@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Atoms Studio · 正在启动</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.6 Inter, "PingFang SC", system-ui, sans-serif; color: #232637; background: #f7f8fc; }
+      body { min-height: 100svh; margin: 0; display: grid; align-content: center; justify-items: center; }
+      main { width: min(30rem, calc(100% - 3rem)); }
+      h1 { margin: .65rem 0 .25rem; font-size: clamp(1.65rem, 5vw, 2.3rem); line-height: 1.2; }
+      p { margin: .5rem 0; color: #515971; }
+      .signal { width: 2rem; height: .3rem; background: #334bc4; border-radius: 1rem; }
+      button { margin-top: .75rem; padding: .55rem .95rem; background: #2d42ab; color: #fff; border: 0; border-radius: .5rem; cursor: pointer; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="signal" aria-hidden="true"></div>
+      <h1>正在启动 Atoms Studio</h1>
+      <p role="status">工作台就绪后，会自动打开你刚才访问的页面。</p>
+      <button type="button" hidden>重新连接</button>
+      <noscript>请启用 JavaScript 后重新打开工作台。</noscript>
+    </main>
+    <script>
+      const statusLine = document.querySelector('[role="status"]');
+      const retryButton = document.querySelector('button');
+      async function connect() {
+        retryButton.hidden = true;
+        statusLine.textContent = '工作台就绪后，会自动打开你刚才访问的页面。';
+        const deadline = Date.now() + 60000;
+        while (Date.now() < deadline) {
+          try {
+            const response = await fetch('/healthz?warmup=' + Date.now(), {
+              cache: 'no-store',
+              signal: AbortSignal.timeout(4000)
+            });
+            if (response.ok && response.headers.get('content-type')?.includes('application/json') && (await response.json()).ok === true) {
+              location.reload();
+              return;
+            }
+          } catch {
+            // The edge can return the temporary page until the container binds its port.
+          }
+          await new Promise(resolve => setTimeout(resolve, 2500));
+        }
+        statusLine.textContent = '工作台尚未连接，稍后可以重新连接。';
+        retryButton.hidden = false;
+      }
+      retryButton.addEventListener('click', connect);
+      void connect();
+    </script>
+  </body>
+</html>

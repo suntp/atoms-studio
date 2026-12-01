@@ -53,4 +53,6 @@ npm start
 | `versions` | 不可变源码、父版本、项目需求记录和生成时间 |
 | `preview_state` | 每个版本的业务 JSON、修订号和更新时间 |
 
+Railway VM 在空闲后可能休眠。当前部署将仓库的启动脚本安装为可执行的 `/etc/railway/bootstrap/startup.sh`，它会在机器唤醒时启动 `atoms-studio-web` 容器。`/app/index.html` 提供启动页，健康检查通过后自动重新载入访客原来的 URL。[唤醒脚本](deploy/railway-vm/startup.sh) · [启动页](deploy/railway-vm/warmup.html)
+
 仓库包含 Dockerfile 和 Railway 部署配置。在 Railway 建一个服务，挂载持久卷到 `/data`，在服务变量中设置项目专用的 `OPENAI_API_KEY`。Docker 镜像默认监听 `0.0.0.0` 并读取平台的 `PORT`。为服务分配公共 HTTPS 域名；`/healthz` 是健康检查路径。需要后台常驻时，使用支持该行为的运行计划并关闭服务休眠。更换凭证后，已有项目、版本和应用数据可以继续使用。
