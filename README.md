@@ -1,17 +1,23 @@
 # Atoms Studio
 
-Atoms Studio 把自然语言需求生成为可操作的单页网页。打开工作台，选择模型，输入需求。生成完成后可以直接操作预览、检查 HTML / CSS / JavaScript，或用下一条消息修改应用。每次成功修改都会保留旧版本。
+Atoms Studio 可以直接回答问题、联网检索、解析附件，也可以按需求生成可操作的单页网页。对话按需产生新版本。回复、公开思考摘要和工具进度实时显示，切换标签页后可以继续同一会话。
 
 [在线体验 Atoms Studio](https://preview-a6f008578c69d3da.up.railway.app) · [作品说明与验收结果](docs/submission.md)
 
 ## 体验一个完整项目
 
-1. 打开工作台，点「午餐现场计票」，也可以写入自己的需求。选择 GPT-6.2 Sol 或 GPT-6.2 Astra，点「生成应用」。
+1. 打开工作台，点「午餐现场计票」，也可以写入自己的需求。选择 GPT-6.2 Sol 或 GPT-6.2 Astra，点「发送需求」。
 2. 在右侧预览给选项加票，等待「数据已保存」，刷新页面查看票数。
 3. 发送「每个选项增加减一票，最低为零」。项目收到任务后可以关页，用同一浏览器重新进入项目库查看进度。新版本从提交时的上一版数据开始。
 4. 在「历史」里试用旧版本，或打开「源码」检查事件处理。旧版试用的数据只保留到预览关闭。
 
 此示例是作品自选的交互验收场景。访客身份由浏览器的 HttpOnly Cookie 识别。使用同一浏览器配置文件即可回到自己的项目，清除 Cookie 会失去原工作区的访问凭证。
+
+## 对话、插件与设置
+
+在「模型设置」里选择访客默认模型，并分别调整 Sol、Astra 的上下文上限和思考强度。初始值为 400K 和 high。输入框右下角展示已用窗口，点击可查看说明。「额度与用量」按日期、模型和实际调用展示输入、输出、缓存命中与估算费用。
+
+「插件市场」管理当前访客的能力。项目文件、终端、渲染检查、澄清卡片、联网搜索、附件解析和 Mermaid 默认启用，文本统计可按需安装。用输入框的回形针添加文档或图片，用会话右上方「工具」访问该项目的文件与终端。在「定时任务」选择会话、模型、开始时间和重复方式。调度与休眠的时间精度见设计说明。[插件生态与运行设计](docs/plugin-ecosystems.md)
 
 ## 实际运行
 
@@ -34,14 +40,14 @@ npm start
 ## 实现与取舍
 
 - **后台执行**　Express 接收需求，在 SQLite 建立 run 后返回。Pi Durable 负责多轮模型调用、工具调度和恢复。浏览器轮询运行记录，关闭网页后服务进程仍可执行。每个项目串行，单实例最多并行执行两个项目。进程重启时重新接管待办和已持久化的执行节点；若中断时供应商请求的结果未知，该次可能结束为失败，用户可以从原版本重试。
-- **工具与模型**　Pi 的 OpenAI provider 调用 Responses API。项目提供 `readVersion` 读取基线、`checkApp` 校验候选和 `commitApp` 事务提交。工具参数使用 Pi Schema，HTML 经 parse5 检查，JavaScript 经 Acorn 解析。最多四次模型调用，包含一次候选修订机会。没有成功提交的运行保留失败记录和原版本。
-- **会话与记忆**　每个访客拥有独立项目，每个项目对应一个 Pi conversation。历史需求、回复摘要和每次工具阶段可回看。新一轮发送当前需求、最近四条已交付需求，并按需读取基线源码。Pi 保留本轮完整工具交互。长项目可扩展为可编辑需求摘要。
+- **工具与模型**　Pi 的 OpenAI provider 调用 Responses API。项目提供 `readVersion` 读取基线、`checkApp` 校验候选和 `commitApp` 事务提交。工具参数使用 Pi Schema，HTML 经 parse5 检查，JavaScript 经 Acorn 解析。每轮最多八次模型调用，包含一次候选修订机会。没有成功提交的运行保留失败记录和原版本。
+- **会话与记忆**　每个访客拥有独立项目，每个项目对应一个 Pi conversation。历史需求、回复摘要和每次工具阶段可回看。新一轮在所选窗口内保留近期对话，附上当前需求和附件，并按需读取基线源码。Pi 保留本轮完整工具交互。长项目可扩展为可编辑需求摘要。
 - **预览与数据**　生成代码在带 CSP 的 sandbox iframe 运行。应用通过固定的 MessageChannel 接口读取、按修订号写入自己的 JSON 状态；模型无法获得宿主文件系统或命令行工具。版本提交同时复制上一版状态，过期写入返回 409。
 - **产品边界**　适合投票器、书单、费用跟踪等单页工具。多人共享、跨设备登录、自定义后端及第三方服务接入留作后续扩展。优先增加跨浏览器的受控分享，其次增加后台运行诊断与长项目记忆编辑。
 
 ## 存储与部署
 
-在线演示运行在已认领的 Railway VM 上。Docker 将 VM 的数据目录挂载到容器的 `/data`，并通过 `unless-stopped` 自动重启工作台。`DATA_DIR` 下的 `atoms.sqlite` 保存业务数据，`pi-runtime.sqlite` 保存 Pi 的 conversation、submission、任务及工具执行记录。备份时应停服复制整个目录，或对两库使用协调一致的 SQLite 备份。SQLite WAL 运行中可能产生 `-wal` 和 `-shm` 文件。
+在线演示运行在已认领的 Railway VM 上。Docker 将 VM 的数据目录挂载到容器的 `/data`，并通过 `unless-stopped` 自动重启工作台。`DATA_DIR` 下的 `atoms.sqlite` 保存业务数据，新项目按 `agents/<项目编号>/pi-runtime.sqlite` 独立保存 Pi 的 conversation、submission 和工具任务。旧运行时文件继续保留。备份时应停服复制整个目录，或对两库使用协调一致的 SQLite 备份。SQLite WAL 运行中可能产生 `-wal` 和 `-shm` 文件。
 
 | 业务表 | 保存内容 |
 | --- | --- |
@@ -51,6 +57,8 @@ npm start
 | `run_attempts` | 每次模型请求的预约金额、模型响应、用量及估算费用 |
 | `run_candidates` | 本次运行检查通过的完整候选及内容哈希，结束后清理 |
 | `versions` | 不可变源码、父版本、项目需求记录和生成时间 |
+| `project_files`、`ui_audits` | 项目文件与版本级浏览器测量 |
+| `schedules`、`tool_receipts`、`isolated_runtimes` | 调度、工具重放回执及项目运行时映射 |
 | `preview_state` | 每个版本的业务 JSON、修订号和更新时间 |
 
 Railway VM 在空闲后可能休眠。当前部署将仓库的启动脚本安装为可执行的 `/etc/railway/bootstrap/startup.sh`，它会在机器唤醒时启动 `atoms-studio-web` 容器。`/app/index.html` 提供启动页，健康检查通过后自动重新载入访客原来的 URL。[唤醒脚本](deploy/railway-vm/startup.sh) · [启动页](deploy/railway-vm/warmup.html)

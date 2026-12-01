@@ -72,7 +72,7 @@ test('admission, commit replay and per-version state survive a database reopen',
   assert.deepEqual(db.projects(other.id), []);
 });
 
-test('replayed diagnostics and four outbound reservations are bounded', (t) => {
+test('replayed diagnostics and outbound reservations are bounded', (t) => {
   const db = new Store(':memory:');
   t.after(() => db.close());
   const owner = db.visitor(undefined),
@@ -82,7 +82,7 @@ test('replayed diagnostics and four outbound reservations are bounded', (t) => {
   assert.equal(db.rejected(r, 'tool-1', ['invalid']), 1);
   assert.equal(db.rejected(r, 'tool-1', ['invalid']), 1);
   assert.equal(db.rejected(r, 'tool-2', ['invalid']), 2);
-  for (let i = 0; i < 4; i++) db.reserve(r, 1200);
+  for (let i = 0; i < 8; i++) db.reserve(r, 1200);
   assert.throws(() => db.reserve(r, 1200), isStatus(429));
 });
 

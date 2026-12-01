@@ -5,11 +5,16 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { catalog, config, PublicError, resolveModel } from './config.ts';
 import { createWorker } from './agent.ts';
 import { Store } from './store.ts';
+import { startScheduler } from './scheduler.ts';
+import { runTerminal } from './terminal.ts';
+import { terminal } from '../shared/types.ts';
+import type { PluginId } from '../shared/workbench.ts';
 import type { Json, ModelChoice } from '../shared/types.ts';
 
 process.umask(0o077);
 const db = new Store(),
   worker = await createWorker(db);
+const scheduler = startScheduler(db, worker.wake);
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 'loopback');
@@ -46,7 +51,7 @@ app.use(
     }
     next();
   },
-  express.json({ limit: '70kb', strict: true }),
+  express.json({ limit: '6mb', strict: true }),
 );
 function visitor(req: Request, res: Response) {
   const cookieName = 'atoms_sid=';
@@ -72,10 +77,47 @@ function textField(value: unknown, max: number, label: string) {
   return value.trim();
 }
 app.get('/api/models', (_req, res) => res.json(catalog()));
+app.get('/api/bootstrap', (req, res) => {
+  const owner = visitor(req, res),
+    prefs = db.workspace.preferences(owner);
+  res.json({
+    projects: db.projects(owner),
+    catalog: { ...catalog(), defaultId: prefs.defaultModel },
+    prefs,
+  });
+});
+app.get('/api/settings', (req, res) => res.json(db.workspace.preferences(visitor(req, res))));
+app.put('/api/settings', (req, res) =>
+  res.json(db.workspace.savePreferences(visitor(req, res), req.body)),
+);
+app.get('/api/usage', (req, res) => res.json(db.workspace.usage(visitor(req, res))));
+app.get('/api/schedules', (req, res) => res.json(db.workspace.schedules(visitor(req, res))));
+app.post('/api/schedules', (req, res) => {
+  const owner = visitor(req, res);
+  if (!req.body || typeof req.body.projectId !== 'string' || typeof req.body.prompt !== 'string')
+    throw new PublicError(400, '请填写任务和所属项目。');
+  db.workspace.schedule(owner, req.body);
+  res.status(201).json(db.workspace.schedules(owner));
+});
+app.put('/api/schedules/:id', (req, res) => {
+  const owner = visitor(req, res),
+    action = req.body?.action;
+  if (!['pause', 'resume', 'delete'].includes(action)) throw new PublicError(400, '未知的定时操作。');
+  db.workspace.changeSchedule(owner, req.params.id, action);
+  res.json(db.workspace.schedules(owner));
+});
 app.get('/api/projects', (req, res) => res.json({ projects: db.projects(visitor(req, res)) }));
 app.post('/api/projects', (req, res) => {
   const title = textField(req.body?.title ?? '未命名应用', 80, '项目名');
-  res.status(201).json(db.createProject(visitor(req, res), title));
+  res
+    .status(201)
+    .json(
+      db.createProject(
+        visitor(req, res),
+        title,
+        req.body?.requestId ? textField(req.body.requestId, 90, '请求标识') : undefined,
+      ),
+    );
 });
 app.get('/api/projects/:id', (req, res) => res.json(db.detail(visitor(req, res), req.params.id)));
 app.post('/api/projects/:id/runs', (req, res) => {
@@ -90,13 +132,87 @@ app.post('/api/projects/:id/runs', (req, res) => {
     requestId,
     baseId: b.baseVersionId,
     choice,
-    model: resolveModel(choice),
+    model: resolveModel(choice, db.workspace.preferences(v).defaultModel),
     prompt,
+    uploads: b.uploads,
   });
   worker.wake();
   res.status(202).json({ runId: id, status: db.run(v, id).status });
 });
 app.get('/api/runs/:id', (req, res) => res.json(db.run(visitor(req, res), req.params.id)));
+app.get('/api/runs/:id/stream', (req, res) => {
+  const owner = visitor(req, res),
+    id = req.params.id;
+  db.run(owner, id);
+  if (db.events.listenerCount(id) >= 12) throw new PublicError(429, '会话连接过多。');
+  res.set({
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-store, no-transform',
+    'X-Accel-Buffering': 'no',
+  });
+  res.flushHeaders();
+  let closed = false,
+    last = -1,
+    pending: ReturnType<typeof setImmediate> | undefined;
+  const send = () => {
+    pending = undefined;
+    if (closed || res.destroyed || res.writableNeedDrain) return;
+    const run = db.run(owner, id);
+    if (run.revision !== last || terminal(run.status)) {
+      last = run.revision;
+      res.write(
+        `id: ${last}\nevent: snapshot\ndata: ${JSON.stringify({ ...run, context: db.contextMeter(run.projectId, db.workspace.preferences(owner).models[run.model].context) })}\n\n`,
+      );
+    }
+    if (terminal(run.status)) res.end();
+  };
+  const notify = () => {
+    if (!pending && !closed) pending = setImmediate(send);
+  };
+  db.events.on(id, notify);
+  res.on('drain', notify);
+  const heartbeat = setInterval(() => {
+    if (!closed && !res.writableNeedDrain) res.write(': connected\n\n');
+  }, 12000);
+  res.once('close', () => {
+    closed = true;
+    clearInterval(heartbeat);
+    if (pending) clearImmediate(pending);
+    db.events.off(id, notify);
+    res.off('drain', notify);
+  });
+  send();
+});
+function projectPlugin(req: Request, res: Response, id: string, plugin: PluginId) {
+  const owner = visitor(req, res);
+  db.project(owner, id);
+  if (!db.workspace.preferences(owner).installed.includes(plugin))
+    throw new PublicError(409, '请在插件市场启用该插件。');
+  return owner;
+}
+app.get('/api/projects/:id/files', (req, res) => {
+  projectPlugin(req, res, req.params.id, 'files');
+  res.json(db.workspace.files(req.params.id));
+});
+app.get('/api/projects/:id/file', (req, res) => {
+  projectPlugin(req, res, req.params.id, 'files');
+  res.json({ text: db.workspace.read(req.params.id, String(req.query.path ?? '')) });
+});
+app.put('/api/projects/:id/file', (req, res) => {
+  projectPlugin(req, res, req.params.id, 'files');
+  res.json(db.workspace.write(req.params.id, req.body?.path, req.body?.text));
+});
+app.post('/api/projects/:id/terminal', (req, res) => {
+  projectPlugin(req, res, req.params.id, 'terminal');
+  res.json(runTerminal(db.workspace, req.params.id, req.body?.command));
+});
+app.put('/api/versions/:id/inspection', (req, res) => {
+  const owner = visitor(req, res);
+  db.version(owner, req.params.id);
+  if (!db.workspace.preferences(owner).installed.includes('inspection'))
+    throw new PublicError(409, '请启用 UI 渲染检查。');
+  res.json(db.workspace.audit(req.params.id, req.body));
+});
 app.get('/api/versions/:id', (req, res) => res.json(db.version(visitor(req, res), req.params.id)));
 app.put('/api/versions/:id/state', (req, res) => {
   const b = req.body ?? {};
@@ -128,18 +244,16 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
         : 500;
   if (status === 500)
     console.error('Unhandled request error', err instanceof Error ? err.name : 'unknown');
-  res
-    .status(status)
-    .json({
-      error:
-        err instanceof PublicError
-          ? err.message
-          : status === 413
-            ? '数据量过大。'
-            : status === 400
-              ? 'JSON 格式无效。'
-              : '服务暂时无法处理这次请求。',
-    });
+  res.status(status).json({
+    error:
+      err instanceof PublicError
+        ? err.message
+        : status === 413
+          ? '数据量过大。'
+          : status === 400
+            ? 'JSON 格式无效。'
+            : '服务暂时无法处理这次请求。',
+  });
 });
 http.listen(config.port, config.host, () =>
   console.log(`Atoms Studio listening on ${config.host}:${config.port}`),
@@ -148,6 +262,7 @@ let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
+  scheduler.close();
   http.close();
   http.closeIdleConnections();
   await worker.close();

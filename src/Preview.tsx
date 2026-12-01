@@ -1,3 +1,4 @@
+import type { UiAudit } from '../shared/workbench.ts';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import type { VersionDetail, StateSnapshot } from '../shared/types.ts';
 import { api, errorText } from './api.ts';
@@ -12,22 +13,29 @@ function frameDocument(v: VersionDetail) {
   const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`;
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#202333}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">${runtime}</script></body></html>`;
 }
-export type PreviewControl = { flush: () => Promise<void> };
+export type PreviewControl = { flush: () => Promise<void>; inspect: () => void };
 type Props = {
+  inspection: boolean;
+  onAudit: (r: UiAudit) => void;
   data: VersionDetail;
   historical: boolean;
   onStatus: (s: string) => void;
   onError: (s: string) => void;
 };
 export const Preview = forwardRef<PreviewControl, Props>(function Preview(
-  { data, historical, onStatus, onError },
+  { data, historical, onStatus, onError, inspection, onAudit },
   ref,
 ) {
   const holder = useRef<HTMLDivElement>(null),
     flush = useRef<() => Promise<void>>(() => Promise.resolve());
-  const callbacks = useRef({ onStatus, onError });
-  callbacks.current = { onStatus, onError };
-  useImperativeHandle(ref, () => ({ flush: () => flush.current() }), []);
+  const callbacks = useRef({ onStatus, onError, inspection, onAudit });
+  callbacks.current = { onStatus, onError, inspection, onAudit };
+  const inspect = useRef<() => void>(() => {});
+  useImperativeHandle(
+    ref,
+    () => ({ flush: () => flush.current(), inspect: () => inspect.current() }),
+    [],
+  );
   useEffect(() => {
     const host = holder.current!;
     let snapshot = data.state,
@@ -41,6 +49,13 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';
     const channel = new MessageChannel();
+    let auditPending = false;
+    inspect.current = () => {
+      if (!closed && connected && callbacks.current.inspection) {
+        auditPending = true;
+        channel.port1.postMessage({ type: 'inspect' });
+      }
+    };
     const waits = new Map<number, { resolve: () => void; reject: (e: Error) => void; timer: number }>();
     flush.current = () =>
       connected && !historical
@@ -49,13 +64,27 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
               timer = window.setTimeout(() => {
                 waits.delete(id);
                 reject(new Error('预览还有未确认的数据，请稍后再试。'));
-              }, 22000);
+              }, 75000);
             waits.set(id, { resolve, reject, timer });
             channel.port1.postMessage({ type: 'flush', id });
           })
         : Promise.resolve();
     channel.port1.onmessage = async ({ data: m }) => {
       if (closed || !m || typeof m !== 'object') return;
+      if (m.type === 'booted') {
+        inspect.current();
+        return;
+      }
+      if (m.type === 'audit' && auditPending && callbacks.current.inspection) {
+        auditPending = false;
+        try {
+          const r = await api<UiAudit>('/versions/' + data.version.id + '/inspection', 'PUT', m.report);
+          if (!closed) callbacks.current.onAudit(r);
+        } catch (e) {
+          if (!closed) callbacks.current.onError(errorText(e));
+        }
+        return;
+      }
       if (m.type === 'flushed') {
         const wait = waits.get(m.id);
         if (wait) {

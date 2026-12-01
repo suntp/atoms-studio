@@ -1,0 +1,26 @@
+name: Wake scheduled conversations
+on:
+  schedule:
+    - cron: '6,21,36,51 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: atoms-schedule-clock
+  cancel-in-progress: false
+jobs:
+  wake:
+    if: vars.ATOMS_CLOCK_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Wake the service and wait for its scheduler
+        env:
+          ATOMS_CLOCK_URL: ${{ vars.ATOMS_CLOCK_URL }}
+        run: |
+          for attempt in $(seq 1 16); do
+            if curl --silent --show-error --fail --max-time 8 "$ATOMS_CLOCK_URL/healthz" | jq -e '.ok == true' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1

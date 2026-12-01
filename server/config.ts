@@ -36,16 +36,16 @@ export const config = {
   models: [...new Set(models)] as ModelId[],
   dailyMicros: Math.floor(numberSetting('DAILY_BUDGET_USD', 8, 0.01, 1000) * 1e6),
   visitorMicros: Math.floor(numberSetting('VISITOR_BUDGET_USD', 2.5, 0.01, 1000) * 1e6),
-  maxOutput: 5500,
-  maxCalls: 4,
+  maxOutput: 8000,
+  maxCalls: 8,
   maxActive: 2,
   maxProjects: 30,
 };
 export function catalog(): Catalog {
   return { defaultId: config.models[0], available: process.env.OPENAI_API_KEY ? config.models : [] };
 }
-export function resolveModel(choice: string): ModelId {
-  const id = choice === 'default' ? config.models[0] : choice;
+export function resolveModel(choice: string, preferred = config.models[0]): ModelId {
+  const id = choice === 'default' ? preferred : choice;
   if (!catalog().available.includes(id as ModelId)) throw new PublicError(503, '所选模型当前不可用。');
   return id as ModelId;
 }

@@ -16,7 +16,7 @@
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error('状态请求超时，请重试。'));
-      }, 20000);
+      }, 75000);
       pending.set(id, { resolve, reject, timer });
       port.postMessage({ type: 'request', id, op, ...args });
     });
@@ -44,6 +44,41 @@
     window.removeEventListener('message', connect);
     port = event.ports[0];
     port.onmessage = ({ data }) => {
+      if (data.type === 'inspect') {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const buttons = Array.from(
+              document.querySelectorAll('button,input:not([type=hidden]),select,textarea,[role=button]'),
+            );
+            const unnamed = buttons.filter(
+              (el) =>
+                !(
+                  (
+                    el.getAttribute('aria-label') ||
+                    el.getAttribute('aria-labelledby') ||
+                    el.getAttribute('title') ||
+                    el.textContent ||
+                    ''
+                  ).trim() ||
+                  el.labels?.length ||
+                  (el.type === 'submit' && el.value)
+                ),
+            );
+            port.postMessage({
+              type: 'audit',
+              report: {
+                width: innerWidth,
+                height: innerHeight,
+                overflow: document.documentElement.scrollWidth > innerWidth + 1,
+                controls: buttons.length,
+                unlabelled: unnamed.length,
+                elements: document.querySelectorAll('#app *').length,
+              },
+            });
+          }),
+        );
+        return;
+      }
       if (data.type === 'flush') {
         serial.then(() => port.postMessage({ type: 'flushed', id: data.id, error: lastFailure }));
         return;

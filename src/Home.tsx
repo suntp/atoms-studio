@@ -1,3 +1,4 @@
+import type { Preferences, Upload } from '../shared/workbench.ts';
 import { useState } from 'react';
 import {
   ArrowRight,
@@ -175,6 +176,9 @@ export function ProjectList({
 }
 type HomeProps = {
   projects: Project[];
+  prefs: Preferences;
+  files: Upload[];
+  setFiles: (v: Upload[]) => void;
   catalog: Catalog;
   choice: ModelChoice;
   setChoice: (m: ModelChoice) => void;
@@ -187,6 +191,9 @@ type HomeProps = {
 };
 export function Home({
   projects,
+  prefs,
+  files,
+  setFiles,
   catalog,
   choice,
   setChoice,
@@ -205,7 +212,7 @@ export function Home({
         <Artwork />
         <div className="hero-copy">
           <h1>你想构建什么？</h1>
-          <p>用一句话描述想法，生成可以直接使用的网页应用。</p>
+          <p>提问、查资料，或用一句话生成可以直接使用的网页应用。</p>
         </div>
         <Composer
           value={prompt}
@@ -219,6 +226,17 @@ export function Home({
           disabled={busy}
           onSubmit={submit}
           focusTick={focus + focusTick}
+          files={files}
+          setFiles={setFiles}
+          documents={prefs.installed.includes('documents')}
+          meter={{
+            used: 0,
+            max: prefs.models[choice === 'default' ? prefs.defaultModel : choice].context,
+            estimated: true,
+            lastInput: null,
+            lastOutput: null,
+            cached: 0,
+          }}
         />
       </section>
       <section className="examples">

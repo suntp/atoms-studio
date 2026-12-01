@@ -1,0 +1,193 @@
+import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
+import type { Message } from '@earendil-works/pi-ai';
+import type { Store } from './store.ts';
+import { maxWindow, type LinkSource } from '../shared/workbench.ts';
+import type { ModelId } from '../shared/types.ts';
+import { providerModels } from './config.ts';
+
+type PublicBlock = {
+  type?: string;
+  url?: string;
+  title?: string;
+  annotations?: PublicBlock[];
+  content?: PublicBlock[];
+  action?: { sources?: PublicBlock[] };
+  id?: string;
+  name?: string;
+  start_index?: number;
+  end_index?: number;
+};
+type Wire = {
+  type?: string;
+  delta?: string;
+  item?: PublicBlock;
+  annotation?: PublicBlock;
+  response?: { output?: PublicBlock[] };
+};
+type Snapshot = {
+  text: string;
+  summary: string;
+  sources: LinkSource[];
+  searchIds: Set<string>;
+  citations: { end: number; url: string }[];
+  timer?: ReturnType<typeof setTimeout>;
+};
+function marker(messages: readonly Message[]) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'user') continue;
+    const text =
+      typeof m.content === 'string' ? m.content : (m.content.find((c) => c.type === 'text')?.text ?? '');
+    const match = /^ATOMS_RUN ([0-9a-f-]{36})\n/.exec(text);
+    if (match) return match[1];
+  }
+}
+export class ProviderEvents {
+  private states = new Map<string, Snapshot>();
+  constructor(private db: Store) {
+    const provider = openaiProvider();
+    const wrapped: typeof provider = {
+      ...provider,
+      getModels: () =>
+        provider
+          .getModels()
+          .map((m) =>
+            m.id === 'gpt-6.2-sol' || m.id === 'gpt-6.2-astra' ? { ...m, contextWindow: maxWindow } : m,
+          ),
+      streamSimple: (model, context, options) => {
+        const id = marker(context.messages);
+        if (!id) return provider.streamSimple(model, context, options);
+        return provider.streamSimple(model, context, {
+          ...options,
+          onResponse: async (r, m) => {
+            const value = (k: string) => {
+              const x = r.headers[k];
+              return x && /^\d+$/.test(x) ? Number(x) : null;
+            };
+            this.db.workspace.limits(
+              model.id as ModelId,
+              value('x-ratelimit-remaining-tokens'),
+              value('x-ratelimit-remaining-requests'),
+            );
+            await options?.onResponse?.(r, m);
+          },
+          onProviderStreamEvent: async (e, m) => {
+            this.observe(id, e as Wire);
+            await options?.onProviderStreamEvent?.(e, m);
+          },
+        });
+      },
+    };
+    providerModels.setProvider(wrapped);
+  }
+  begin(id: string) {
+    let s = this.states.get(id);
+    if (!s) {
+      const saved = this.db.savedLive(id);
+      s = {
+        text: '',
+        summary: saved.summary,
+        sources: saved.sources,
+        searchIds: new Set(),
+        citations: [],
+      };
+      this.states.set(id, s);
+    }
+    s.text = '';
+    s.searchIds.clear();
+    s.citations = [];
+    if (s.summary) s.summary += '\n';
+  }
+  private observe(id: string, e: Wire) {
+    const s = this.states.get(id);
+    if (!s) return;
+    const add = (b: PublicBlock) => {
+      if (
+        !b.url ||
+        !/^https?:\/\//i.test(b.url) ||
+        b.url.length > 2048 ||
+        s.sources.some((x) => x.url === b.url) ||
+        s.sources.length >= 24
+      )
+        return;
+      try {
+        const u = new URL(b.url);
+        if (u.username || u.password) return;
+        s.sources.push({ url: u.href, title: (b.title || u.hostname).slice(0, 220) });
+      } catch {
+        /* Ignore malformed provider links. */
+      }
+    };
+    const item = (b: PublicBlock) => {
+      if (b.type === 'web_search_call') {
+        if (b.id) s.searchIds.add(b.id);
+        for (const x of b.action?.sources ?? []) add(x);
+      }
+      for (const part of b.content ?? [])
+        for (const a of part.annotations ?? [])
+          if (a.type === 'url_citation') {
+            add(a);
+            if (
+              a.url &&
+              typeof a.end_index === 'number' &&
+              !s.citations.some((x) => x.end === a.end_index && x.url === a.url)
+            )
+              s.citations.push({ end: a.end_index, url: a.url });
+          }
+    };
+    if (e.type === 'response.output_text.delta') s.text = (s.text + (e.delta ?? '')).slice(0, 64000);
+    else if (e.type === 'response.reasoning_summary_text.delta')
+      s.summary = (s.summary + (e.delta ?? '')).slice(0, 18000);
+    else if (e.type === 'response.output_text.annotation.added' && e.annotation) add(e.annotation);
+    else if (e.type === 'response.output_item.added' && e.item?.type === 'web_search_call') {
+      this.db.trace(id, 'search-' + (e.item.id ?? ''), '正在联网检索资料');
+      item(e.item);
+    } else if (e.type === 'response.output_item.added' && e.item?.type === 'function_call') {
+      const names: Record<string, string> = {
+        readVersion: '读取基线',
+        checkApp: '校验候选源码',
+        commitApp: '保存应用',
+        readFile: '读取文件',
+        writeFile: '写入文件',
+        terminal: '运行项目终端',
+        clarify: '准备澄清卡片',
+        inspectUI: '检查渲染',
+        readDocument: '解析附件',
+        listFiles: '列出文件',
+      };
+      this.db.trace(id, 'tool-' + e.item.id, '调用工具 · ' + (names[e.item.name ?? ''] ?? '项目工具'));
+    } else if (e.type === 'response.output_item.done' && e.item) item(e.item);
+    else if (e.type === 'response.completed') {
+      for (const b of e.response?.output ?? []) item(b);
+    } else return;
+    if (!s.timer) s.timer = setTimeout(() => this.flush(id), 120);
+  }
+  flush(id: string) {
+    const s = this.states.get(id);
+    if (!s) return 0;
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = undefined;
+    this.db.live(id, s.text, s.summary, s.sources);
+    return s.searchIds.size;
+  }
+  annotated(id: string, text: string) {
+    const s = this.states.get(id);
+    if (!s) return text;
+    const chars = Array.from(text);
+    for (const c of [...s.citations].sort((a, b) => b.end - a.end)) {
+      const index = s.sources.findIndex((x) => x.url === c.url);
+      if (index >= 0 && c.end >= 0 && c.end <= chars.length && !text.includes(c.url))
+        chars.splice(
+          c.end,
+          0,
+          ' [来源 ' + (index + 1) + '](<' + c.url.replace(/[<>\\\s]/g, encodeURIComponent) + '>)',
+        );
+    }
+    return chars.join('');
+  }
+  release(id: string) {
+    const s = this.states.get(id);
+    if (s?.timer) clearTimeout(s.timer);
+    this.states.delete(id);
+  }
+}

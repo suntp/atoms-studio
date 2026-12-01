@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
+  Puzzle,
+  Settings2,
+  CalendarClock,
+  Activity,
   CircleAlert,
   FolderClosed,
   FolderOpen,
@@ -13,6 +17,9 @@ import {
 } from 'lucide-react';
 import type { Catalog, ModelChoice, Project } from '../shared/types.ts';
 import { api, errorText } from './api.ts';
+import { ControlRoom, pageNames, type ControlPage } from './ControlRoom.tsx';
+import { connectionState } from './connection.ts';
+import { defaultPreferences, type Preferences, type Upload } from '../shared/workbench.ts';
 import { Home, ProjectList } from './Home.tsx';
 import { Workspace } from './Workspace.tsx';
 
@@ -21,7 +28,9 @@ const readRoute = () =>
     ? location.pathname.split('/')[2] || 'home'
     : location.hash === '#projects'
       ? 'library'
-      : 'home';
+      : Object.hasOwn(pageNames, location.hash.slice(1))
+        ? location.hash.slice(1)
+        : 'home';
 export default function App() {
   const [route, setRoute] = useState(readRoute),
     [projects, setProjects] = useState<Project[]>([]),
@@ -33,37 +42,84 @@ export default function App() {
     [title, setTitle] = useState(''),
     [drawer, setDrawer] = useState(false),
     [focusTick, setFocusTick] = useState(0);
+  const [prefs, setPrefs] = useState<Preferences>(defaultPreferences),
+    [files, setFiles] = useState<Upload[]>([]),
+    [connection, setConnection] = useState(connectionState);
+  const creationKey = useRef<string | null>(null);
   const pending = useRef<{ signature: string; projectId: string; requestId: string } | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(false);
+  const listing = useRef(false),
+    prefRevision = useRef(0),
+    retryBoot = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refreshList = useCallback(() => {
-    void api<{ projects: Project[] }>('/projects')
+    if (listing.current) return;
+    listing.current = true;
+    const rev = prefRevision.current;
+    clearTimeout(retryBoot.current);
+    void api<{ projects: Project[]; catalog: Catalog; prefs: Preferences }>('/bootstrap')
       .then((d) => {
         setProjects(d.projects);
+        if (rev === prefRevision.current) {
+          setCatalog(d.catalog);
+          setPrefs(d.prefs);
+        }
+        setNotice((n) => (n.includes('连接') ? '' : n));
         setWorkspaceReady(true);
       })
-      .catch((e) => setNotice(errorText(e)));
-  }, []);
-  const loadCatalog = useCallback(() => {
-    void api<Catalog>('/models')
-      .then((d) => {
-        setCatalog(d);
-        if (!d.available.length) setNotice('当前没有可用的生成模型。已有项目仍可查看。');
+      .catch((e) => {
+        setNotice(errorText(e));
+        if (document.visibilityState === 'visible') retryBoot.current = setTimeout(refreshList, 5000);
       })
-      .catch((e) => setNotice(errorText(e)));
+      .finally(() => {
+        listing.current = false;
+      });
   }, []);
+  const savePrefs = async (p: Preferences) => {
+    const saved = await api<Preferences>('/settings', 'PUT', p);
+    prefRevision.current++;
+    setPrefs(saved);
+    setCatalog((c) => ({ ...c, defaultId: saved.defaultModel }));
+  };
   useEffect(() => {
     refreshList();
-    loadCatalog();
     const back = () => {
       setRoute(readRoute());
       setDrawer(false);
     };
+    const restored = () => {
+      if (document.visibilityState === 'visible') {
+        setNotice('');
+        refreshList();
+      }
+    };
+    const status = () => setConnection(connectionState());
     window.addEventListener('popstate', back);
-    return () => window.removeEventListener('popstate', back);
-  }, [refreshList, loadCatalog]);
+    window.addEventListener('online', restored);
+    window.addEventListener('focus', restored);
+    document.addEventListener('visibilitychange', restored);
+    window.addEventListener('atoms:connection', status);
+    return () => {
+      clearTimeout(retryBoot.current);
+      window.removeEventListener('popstate', back);
+      window.removeEventListener('online', restored);
+      window.removeEventListener('focus', restored);
+      document.removeEventListener('visibilitychange', restored);
+      window.removeEventListener('atoms:connection', status);
+    };
+  }, [refreshList]);
   function go(r: string) {
     if (r !== route)
-      history.pushState({}, '', r === 'home' ? '/' : r === 'library' ? '/#projects' : '/project/' + r);
+      history.pushState(
+        {},
+        '',
+        r === 'home'
+          ? '/'
+          : r === 'library'
+            ? '/#projects'
+            : Object.hasOwn(pageNames, r)
+              ? '/#' + r
+              : '/project/' + r,
+      );
     setRoute(r);
     setDrawer(false);
     setNotice('');
@@ -73,13 +129,18 @@ export default function App() {
     sessionStorage.setItem('draft:new', s);
   };
   async function create() {
-    if (busy || !prompt.trim()) return;
+    if (busy || (!prompt.trim() && !files.length)) return;
+    const requestText = prompt.trim() || '请分析这些附件。';
     setBusy(true);
     setNotice('');
     try {
-      const signature = JSON.stringify([prompt.trim(), choice]);
+      const signature = JSON.stringify([requestText, choice, files]);
       if (pending.current?.signature !== signature) {
-        const project = await api<Project>('/projects', 'POST', { title: prompt.trim().slice(0, 34) });
+        creationKey.current ??= crypto.randomUUID();
+        const project = await api<Project>('/projects', 'POST', {
+          title: requestText.slice(0, 34),
+          requestId: creationKey.current,
+        });
         pending.current = { signature, projectId: project.id, requestId: crypto.randomUUID() };
       }
       const { projectId, requestId } = pending.current;
@@ -87,9 +148,12 @@ export default function App() {
         clientRequestId: requestId,
         baseVersionId: null,
         modelChoice: choice,
-        prompt: prompt.trim(),
+        prompt: requestText,
+        uploads: files,
       });
       pending.current = null;
+      creationKey.current = null;
+      setFiles([]);
       changePrompt('');
       refreshList();
       go(projectId);
@@ -100,13 +164,16 @@ export default function App() {
       setBusy(false);
     }
   }
-  const work = route !== 'home' && route !== 'library',
+  const control = Object.hasOwn(pageNames, route),
+    work = route !== 'home' && route !== 'library' && !control,
     heading =
       route === 'home'
         ? '工作台'
         : route === 'library'
           ? '项目库'
-          : (projects.find((p) => p.id === route)?.title ?? title);
+          : control
+            ? pageNames[route as ControlPage]
+            : (projects.find((p) => p.id === route)?.title ?? title);
   function newApp() {
     go('home');
     setFocusTick((t) => t + 1);
@@ -134,6 +201,24 @@ export default function App() {
             <FolderOpen size={17} />
             项目库
           </button>
+          {(
+            [
+              ['plugins', Puzzle],
+              ['schedules', CalendarClock],
+              ['usage', Activity],
+              ['settings', Settings2],
+            ] as const
+          ).map(([key, Icon]) => (
+            <button
+              key={key}
+              className={route === key ? 'selected' : ''}
+              title={pageNames[key]}
+              onClick={() => go(key)}
+            >
+              <Icon size={17} />
+              {pageNames[key]}
+            </button>
+          ))}
         </nav>
         <div className="recent-label">最近项目</div>
         <div className="sidebar-recent">
@@ -188,6 +273,11 @@ export default function App() {
             {catalog.available.length ? `${catalog.available.length} 个模型可用` : '模型未连接'}
           </span>
         </header>
+        {connection !== 'ready' && (
+          <div className="connection-line" role="status">
+            {connection === 'offline' ? '网络离线，正在等待连接…' : '正在重新连接工作台，草稿已保留…'}
+          </div>
+        )}
         {notice && (
           <div className="notice global-notice" role="alert">
             <CircleAlert size={16} />
@@ -196,7 +286,6 @@ export default function App() {
               onClick={() => {
                 setNotice('');
                 refreshList();
-                loadCatalog();
               }}
             >
               刷新
@@ -218,13 +307,29 @@ export default function App() {
             open={go}
             submit={() => void create()}
             focusTick={focusTick}
+            prefs={prefs}
+            files={files}
+            setFiles={setFiles}
           />
         ) : route === 'library' ? (
           <div className="library-content">
             <ProjectList projects={projects} open={go} library />
           </div>
+        ) : control ? (
+          <ControlRoom
+            key={route}
+            page={route as ControlPage}
+            prefs={prefs}
+            catalog={catalog}
+            projects={projects}
+            save={savePrefs}
+            go={go}
+          />
+        ) : !workspaceReady ? (
+          <p className="inline-feedback">正在连接会话…</p>
         ) : (
           <Workspace
+            prefs={prefs}
             key={route}
             id={route}
             catalog={catalog}

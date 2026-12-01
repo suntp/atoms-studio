@@ -7,6 +7,8 @@ import {
   Code2,
   Copy,
   Eye,
+  Wrench,
+  ScanEye,
   History,
   LoaderCircle,
   Maximize2,
@@ -19,10 +21,19 @@ import {
 import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, errorText, shortDate } from './api.ts';
+import { Answer, Sources } from './Answer.tsx';
+import { ProjectTools } from './ProjectTools.tsx';
+import type { Preferences, Upload, UiAudit } from '../shared/workbench.ts';
 import { Composer } from './Composer.tsx';
 import { Preview, type PreviewControl } from './Preview.tsx';
 
-type Props = { id: string; catalog: Catalog; refreshList: () => void; onTitle: (s: string) => void };
+type Props = {
+  prefs: Preferences;
+  id: string;
+  catalog: Catalog;
+  refreshList: () => void;
+  onTitle: (s: string) => void;
+};
 const stages: Record<Run['status'], string> = {
   queued: '排队中',
   generating: '正在生成',
@@ -31,7 +42,12 @@ const stages: Record<Run['status'], string> = {
   succeeded: '已生成',
   failed: '生成失败',
 };
-export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
+export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
+  const [files, setFiles] = useState<Upload[]>([]),
+    [toolsOpen, setToolsOpen] = useState(false),
+    [audit, setAudit] = useState<UiAudit | null>(null),
+    [showAudit, setShowAudit] = useState(false);
+  const refreshing = useRef(false);
   const [detail, setDetail] = useState<ProjectDetail | null>(null),
     [error, setError] = useState(''),
     [network, setNetwork] = useState('');
@@ -67,6 +83,8 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
     };
   }, []);
   const refresh = useCallback(async () => {
+    if (refreshing.current) return;
+    refreshing.current = true;
     const order = ++requestOrder.current;
     try {
       const result = await api<ProjectDetail>('/projects/' + id);
@@ -88,16 +106,74 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
       initial.current = false;
     } catch (e) {
       if (alive.current && order === requestOrder.current) setNetwork(errorText(e));
+    } finally {
+      refreshing.current = false;
     }
   }, [id, onTitle, refreshList]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
   useEffect(() => {
-    if (!detail?.activeId && !network) return;
-    const timer = window.setInterval(() => void refresh(), 1800);
-    return () => clearInterval(timer);
-  }, [detail?.activeId, network, refresh]);
+    const restore = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    window.addEventListener('online', restore);
+    window.addEventListener('focus', restore);
+    document.addEventListener('visibilitychange', restore);
+    return () => {
+      window.removeEventListener('online', restore);
+      window.removeEventListener('focus', restore);
+      document.removeEventListener('visibilitychange', restore);
+    };
+  }, [refresh]);
+  useEffect(() => {
+    const id = detail?.activeId;
+    if (!id && !network) return;
+    let last = 0,
+      ended = false,
+      settle: ReturnType<typeof setTimeout> | undefined;
+    const stream = id ? new EventSource('/api/runs/' + id + '/stream') : null;
+    stream?.addEventListener('snapshot', (event: MessageEvent) => {
+      if (ended) return;
+      let run: Run & { context?: ProjectDetail['context'] };
+      try {
+        run = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      last = Date.now();
+      setDetail((d) =>
+        d
+          ? {
+              ...d,
+              context: run.context ?? d.context,
+              runs: d.runs.map((r) => (r.id === run.id ? run : r)),
+            }
+          : d,
+      );
+      setNetwork('');
+      if (terminal(run.status)) {
+        stream?.close();
+        settle = setTimeout(() => void refresh(), 300);
+      }
+    });
+    if (stream)
+      stream.onerror = () => {
+        if (!ended) {
+          last = 0;
+          void refresh();
+        }
+      };
+    const timer = window.setInterval(() => {
+      if (!ended && Date.now() - last > 3000 && document.visibilityState === 'visible') void refresh();
+    }, 3500);
+    return () => {
+      ended = true;
+      stream?.close();
+      clearInterval(timer);
+      clearTimeout(settle);
+    };
+  }, [detail?.activeId, !!network, refresh]);
   useEffect(() => {
     const el = scroll.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -116,6 +192,8 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
   const selected = pinned ?? detail?.project.currentId ?? null;
   useEffect(() => {
     let keep = true;
+    setAudit(null);
+    setShowAudit(false);
     setVersion(null);
     setFrameError('');
     setSave('');
@@ -137,15 +215,15 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
     setDraft(v);
     sessionStorage.setItem('draft:' + id, v);
   };
-  async function submit() {
-    if (!draft.trim() || posting || detail?.activeId || !detail) return;
+  async function submit(suggested?: string) {
+    if ((!suggested && !draft.trim() && !files.length) || posting || detail?.activeId || !detail) return;
     setPosting(true);
     setError('');
     try {
       await preview.current?.flush();
-      const prompt = draft.trim(),
+      const prompt = suggested || draft.trim() || '请分析这些附件。',
         baseVersionId = detail.project.currentId,
-        signature = JSON.stringify([prompt, choice, baseVersionId]);
+        signature = JSON.stringify([prompt, choice, baseVersionId, files]);
       if (request.current?.signature !== signature)
         request.current = { signature, id: crypto.randomUUID() };
       await api('/projects/' + id + '/runs', 'POST', {
@@ -153,8 +231,10 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
         modelChoice: choice,
         baseVersionId,
         clientRequestId: request.current.id,
+        uploads: files,
       });
       request.current = null;
+      setFiles([]);
       changeDraft('');
       setPinned(null);
       wasActive.current = true;
@@ -190,7 +270,18 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
   const busy = posting || !!detail?.activeId,
     latest = detail?.runs.at(-1);
   return (
-    <section className={'workspace mobile-' + mobile + (expanded ? ' expanded' : '')}>
+    <section
+      className={
+        'workspace mobile-' +
+        mobile +
+        (expanded ? ' expanded' : '') +
+        (!selected && detail?.runs.length ? ' chat-only' : '')
+      }
+    >
+      {toolsOpen && (
+        <ProjectTools id={id} installed={prefs.installed} close={() => setToolsOpen(false)} />
+      )}
+
       <div className="mobile-switch">
         <button className={mobile === 'chat' ? 'active' : ''} onClick={() => setMobile('chat')}>
           对话
@@ -205,6 +296,12 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
             <Sparkles size={15} />
           </span>
           <h2>构建对话</h2>
+          {(prefs.installed.includes('files') || prefs.installed.includes('terminal')) && (
+            <button className="chat-tools" aria-label="项目工具" onClick={() => setToolsOpen(true)}>
+              <Wrench size={15} />
+              工具
+            </button>
+          )}
         </div>
         <div className="conversation" ref={scroll}>
           {network && (
@@ -225,7 +322,10 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
               <div className="chat-meta">
                 你 <time>{shortDate(run.createdAt)}</time>
               </div>
-              <div className="user-bubble">{run.prompt}</div>
+              <div className="user-bubble">
+                {run.prompt}
+                {run.attachments?.length > 0 && <small>{run.attachments.join(' · ')}</small>}
+              </div>
               <div className="assistant-name">
                 <img src="/mark.svg" alt="" />
                 Atoms <small>{MODEL_NAMES[run.model]}</small>
@@ -238,9 +338,39 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
                 ) : (
                   <LoaderCircle size={15} className="spin" />
                 )}
-                <b>{stages[run.status]}</b>
+                <b>
+                  {run.status === 'succeeded'
+                    ? run.kind === 'clarify'
+                      ? '等待澄清'
+                      : run.kind === 'chat'
+                        ? '已回复'
+                        : '已生成'
+                    : stages[run.status]}
+                </b>
               </div>
-              {run.summary && <p className="assistant-text">{run.summary}</p>}
+              {run.reasoningSummary && (
+                <details className="reasoning-summary" open={!terminal(run.status)}>
+                  <summary>思考摘要</summary>
+                  <p>{run.reasoningSummary}</p>
+                </details>
+              )}
+              {(run.summary || run.liveText) && (
+                <Answer
+                  text={run.summary || run.liveText}
+                  diagrams={prefs.installed.includes('diagrams')}
+                  streaming={!terminal(run.status)}
+                />
+              )}
+              {run.question && (
+                <div className="clarify-options">
+                  {run.question.options.map((x) => (
+                    <button key={x} disabled={busy} onClick={() => void submit(x)}>
+                      {x}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <Sources sources={run.sources ?? []} />
               {run.error && <p className="assistant-text">{run.error}</p>}
               <details
                 key={run.id + (terminal(run.status) ? '-done' : '-live')}
@@ -297,6 +427,19 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
             catalog={catalog}
             disabled={busy || !detail || isHistory}
             compact
+            files={files}
+            setFiles={setFiles}
+            documents={prefs.installed.includes('documents')}
+            meter={{
+              ...(detail?.context ?? {
+                used: 0,
+                lastInput: null,
+                lastOutput: null,
+                cached: 0,
+                estimated: true,
+              }),
+              max: prefs.models[choice === 'default' ? prefs.defaultModel : choice].context,
+            }}
             onSubmit={() => void submit()}
           />
           {isHistory && (
@@ -319,6 +462,20 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
             </button>
           </div>
           <div className="canvas-tools">
+            {prefs.installed.includes('inspection') && (
+              <button
+                className="icon-button"
+                disabled={!version}
+                title="检查实际渲染"
+                aria-label="检查实际渲染"
+                onClick={() => {
+                  setShowAudit(!showAudit);
+                  preview.current?.inspect();
+                }}
+              >
+                <ScanEye size={16} />
+              </button>
+            )}
             <button
               className="icon-button desktop-tool"
               title="切换预览尺寸"
@@ -393,6 +550,23 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
             {isHistory && <button onClick={() => void chooseVersion(null)}>回到当前版</button>}
           </div>
         )}
+        {showAudit && (
+          <div className="audit-line" role="status">
+            {audit
+              ? '视口 ' +
+                audit.width +
+                ' × ' +
+                audit.height +
+                ' · ' +
+                (audit.overflow ? '有横向溢出' : '无横向溢出') +
+                ' · ' +
+                audit.controls +
+                ' 个控件 · ' +
+                audit.unlabelled +
+                ' 个缺少名称'
+              : '正在测量浏览器预览…'}
+          </div>
+        )}
         {frameError && (
           <div className="notice frame-notice" role="alert">
             {frameError}
@@ -408,6 +582,8 @@ export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
               historical={isHistory}
               onStatus={setSave}
               onError={setFrameError}
+              inspection={prefs.installed.includes('inspection')}
+              onAudit={setAudit}
             />
           ) : (
             <div className="canvas-empty">

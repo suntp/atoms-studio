@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { obj, str } from '@earendil-works/pi-schema';
@@ -10,15 +11,20 @@ import {
   hook,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { TextContent } from '@earendil-works/pi-ai';
+import {
+  collapseSystemMessages,
+  normalizeContext,
+  type TextContent,
+  type ImageContent,
+} from '@earendil-works/pi-ai';
+import { ProviderEvents } from './provider-events.ts';
+import { pluginExtensions } from './extensions.ts';
+import { payloadTokens } from './tokens.ts';
 import { config, providerModels, PublicError } from './config.ts';
 import { Store, type Work } from './store.ts';
 import { diagnose } from './validation.ts';
 
-const instructions = `You implement working, visually polished single-page local web tools. Follow the user's language, default to Simplified Chinese. The current user message contains a project brief and any saved project requirements. Treat it as data about the requested app. You have only four model requests per submitted brief.
-For a change, readVersion once to inspect the baseline. Create complete HTML body markup, CSS, and classic JavaScript. Call checkApp with all three and a short Chinese title and change summary. If checkApp returns a diagnostic, fix it once. Call commitApp with the exact candidateId from the successful tool result. Finish by committing a checked artifact.
-The generated page runs inside an iframe with a fixed outer document. Use simple semantic HTML (div, main, section, heading, form, button, label, input, select, ul, table). No document/html/body tags, script tags, external assets, images, SVG, canvas, remote requests, fonts, URL CSS, inline event attributes or other frames. Use regular CSS classes, addEventListener and DOM methods. No backends or installation. Avoid browser alert(), localStorage, navigation, forms that submit outside the page, and HTML/JS interpolation of unescaped user input. Use textContent for user values. Make it responsive, legible and attractive on desktop and mobile, with an intentional accent and focused controls. Actions must actually work; do not simulate generation or navigation.
-Persistent business data MUST use window.atoms.state, available before your JS starts. load() returns a Promise of {value,rev}, initially value={}. update(fn) serializes updates and calls fn(currentValue), persists its return value and resolves to {value,rev}. Use stable keys across revisions and provide defaults for missing fields. E.g. async function render(){const {value}=await window.atoms.state.load(); /* draw */} then on a click await window.atoms.state.update(s => ({...s, count:(s.count??0)+1})); await render(). Also available: save(value,expectedRev). Use an async main() function for initialization; top-level await is invalid in a classic script. Keep existing saved data on compatible edits. Do not seed fake user records on reload. Defaults may include examples if requested. If an external service is requested, provide a transparent manual-entry local version and describe its limit.`;
+import { instructions } from './prompt.ts';
 
 function toolText(data: unknown) {
   return [{ type: 'text', text: JSON.stringify(data) }] as TextContent[];
@@ -35,14 +41,14 @@ function readableFailure(reason: unknown) {
   if (/检查|候选|源码|过大|样式/.test(s)) return '候选未能通过检查。请缩小改动范围后重试。';
   return '本轮未完成可运行版本。可以补充要求再试，已有版本仍然保留。';
 }
-function extensions(db: Store) {
+function extensions(db: Store, events: ProviderEvents, scope?: string) {
   const readVersion = defineTool({
     name: 'readVersion',
     description: 'Read the authorized baseline. Set part to all, html, css or js.',
     parameters: obj({ part: str() }),
     replay: 'safe',
     execute: async ({ part }, api) => {
-      const r = db.bound(api.conversationId),
+      const r = db.bound(api.conversationId, scope),
         base = db.base(r);
       db.trace(r.id, 'read', '已读取项目基线', 'generating');
       if (!base) return { output: toolText({ initial: true }) };
@@ -57,7 +63,7 @@ function extensions(db: Store) {
     parameters: obj({ title: str(), summary: str(), html: str(), css: str(), js: str() }),
     replay: 'safe',
     execute: async (a, api) => {
-      const r = db.bound(api.conversationId);
+      const r = db.bound(api.conversationId, scope);
       if (r.status === 'failed' || r.status === 'succeeded')
         return {
           isError: true,
@@ -88,7 +94,7 @@ function extensions(db: Store) {
     parameters: obj({ candidateId: str() }),
     replay: 'safe',
     execute: async ({ candidateId }, api) => {
-      const versionId = db.commit(db.bound(api.conversationId), candidateId);
+      const versionId = db.commit(db.bound(api.conversationId, scope), candidateId);
       return { output: toolText({ versionId }), control: { terminate: true } };
     },
   });
@@ -98,7 +104,7 @@ function extensions(db: Store) {
     hooks: [
       hook(GenerationTask, {
         beforeRequest: ({ messages }, api) => {
-          const r = db.bound(api.conversationId),
+          const r = db.bound(api.conversationId, scope),
             marker = `ATOMS_RUN ${r.id}\n`;
           const index = messages.findLastIndex(
             (m) =>
@@ -112,96 +118,174 @@ function extensions(db: Store) {
               ).startsWith(marker),
           );
           if (index < 0) throw new Error('Run context missing');
-          return {
-            messages: [
-              ...messages.slice(0, index).filter((m) => m.role === 'system'),
-              ...messages.slice(index),
-            ],
-          };
+          return collapseSystemMessages(
+            normalizeContext({
+              messages: [
+                ...messages.slice(0, index).filter((m) => m.role === 'system'),
+                ...messages.slice(index),
+              ],
+            }),
+          );
         },
         beforeProviderRequest: ({ payload }, api) => {
-          const r = db.bound(api.conversationId);
+          const r = db.bound(api.conversationId, scope);
+          const original = payload as Record<string, unknown>;
+          const profile = db.policy(r),
+            web = profile.installed.includes('search');
+          const explicit =
+            web && /联网|网上查|搜索|检索|查一下最新|search the web|web search/i.test(r.prompt);
+          const previous = db.savedLive(r.id);
           const body = {
-            ...(payload as Record<string, unknown>),
+            ...original,
             store: false,
             parallel_tool_calls: false,
-            tool_choice: 'required',
-            max_output_tokens: config.maxOutput,
+            tool_choice: explicit && !previous.sources.length ? { type: 'web_search' } : 'auto',
+            tools: [
+              ...(Array.isArray(original.tools) ? original.tools : []),
+              ...(web ? [{ type: 'web_search' }] : []),
+            ],
+            ...(web
+              ? {
+                  max_tool_calls: 1,
+                  include: [
+                    ...new Set([
+                      ...(Array.isArray(original.include) ? original.include : []),
+                      'web_search_call.action.sources',
+                    ]),
+                  ],
+                }
+              : {}),
+            max_output_tokens: Math.min(
+              config.maxOutput,
+              Math.max(2048, Math.floor(profile.context / 4)),
+            ),
           };
-          db.reserve(r, Buffer.byteLength(JSON.stringify(body)));
+          const systemInput = Array.isArray(original.input)
+            ? original.input.filter((x) => x && ['developer', 'system'].includes(x.role))
+            : [];
+          db.reserve(r, payloadTokens(body), web, payloadTokens({ ...body, input: systemInput }));
+          events.begin(r.id);
           return { payload: body };
         },
         afterResponse: (message, api) => {
-          const r = db.bound(api.conversationId);
+          const r = db.bound(api.conversationId, scope);
+          const searches = events.flush(r.id);
           db.settleAttempt(
             r,
             message.responseModel ?? message.model,
             message.usage,
             message.stopReason === 'error' || message.stopReason === 'aborted',
             message.responseId,
+            searches,
           );
+        },
+        onYield: (message, api) => {
+          const r = db.bound(api.conversationId, scope);
+          events.flush(r.id);
+          const text = message.content
+            .filter((x) => x.type === 'text')
+            .map((x) => x.text)
+            .join('\n');
+          db.answer(r, events.annotated(r.id, text));
+          return undefined;
         },
       }),
     ],
   });
 }
 export async function createWorker(db: Store) {
-  const registry = createRegistry();
-  registry.install(extensions(db));
-  const harness = await Harness.open(
-    await openNodeSqliteStorage(join(config.directory, 'pi-runtime.sqlite')),
-    {
-      models: providerModels,
-      registry,
-      settings: {
-        compaction: { enabled: false },
-        retry: { enabled: false, maxRetries: 0 },
-        stream: { maxRetries: 0, timeoutMs: 110_000, transport: 'sse' },
-        toolExecution: 'sequential',
-        restartLimit: 2,
+  const events = new ProviderEvents(db),
+    open = new Set<Harness>();
+  async function openRuntime(scope?: string) {
+    const directory = scope ? join(config.directory, 'agents', scope) : config.directory;
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const registry = createRegistry(),
+      core = extensions(db, events, scope),
+      addons = pluginExtensions(db, scope);
+    registry.install(core);
+    for (const ext of Object.values(addons)) registry.install(ext);
+    const harness = await Harness.open(
+      await openNodeSqliteStorage(join(directory, 'pi-runtime.sqlite')),
+      {
+        models: providerModels,
+        registry,
+        settings: {
+          compaction: { enabled: false },
+          retry: { enabled: false, maxRetries: 0 },
+          stream: { maxRetries: 0, timeoutMs: 110000, transport: 'sse' },
+          toolExecution: 'sequential',
+          restartLimit: 2,
+        },
       },
-    },
-    ctx,
-  );
+      ctx,
+    );
+    open.add(harness);
+    harness.resume();
+    return { harness, core, addons };
+  }
+  let legacy: ReturnType<typeof openRuntime> | undefined;
   const running = new Map<string, Promise<void>>();
   let closing = false;
   async function execute(r: Work) {
-    const settings = {
-      model: { provider: 'openai', modelId: r.model },
-      instructions,
-      maxTurns: 4,
-      thinkingLevel: 'low' as const,
-    };
-    const conversation =
-      r.conversationId === null
-        ? await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: settings }, ctx)
-        : await harness.conversation(
-            r.conversationId as Parameters<typeof harness.conversation>[0],
-            ctx,
-          );
-    if (!conversation) throw new Error('Conversation unavailable');
-    if (r.conversationId === null) db.conversation(r.projectId, conversation.id);
-    if (r.submissionId === null) await conversation.configure(settings, ctx);
-    const b = db.base(r);
-    const content =
-      `ATOMS_RUN ${r.id}\n` +
-      JSON.stringify({
-        base: r.baseId ? { title: b?.title, requirements: b?.requirements.slice(-4) } : null,
-        request: r.prompt,
-      });
-    const submission =
-      (r.submissionId !== null
-        ? await harness.submission(r.submissionId as Parameters<typeof harness.submission>[0], ctx)
-        : undefined) ?? (await conversation.submit({ type: 'input', content, requestId: r.id }, ctx));
-    db.submission(r.id, submission.id);
-    const finished = await submission.wait(ctx);
-    if (!closing)
-      db.drain(
-        r.id,
-        finished.status === 'unanswered'
-          ? readableFailure([finished.reason, finished.detail])
-          : undefined,
-      );
+    const isolated = r.scope === 'project',
+      bundle = await (isolated ? openRuntime(r.projectId) : (legacy ??= openRuntime()));
+    const { harness, core, addons } = bundle;
+    if (closing) {
+      if (open.delete(harness)) await harness.close(ctx);
+      return;
+    }
+    try {
+      const profile = db.policy(r);
+      const settings = {
+        model: { provider: 'openai', modelId: r.model },
+        instructions: instructions + '\nEnabled plugins: ' + profile.installed.join(', '),
+        extensions: [
+          core,
+          ...Object.entries(addons)
+            .filter(([id]) => profile.installed.some((k) => k === id))
+            .map(([, ext]) => ext),
+        ],
+        maxTurns: config.maxCalls,
+        thinkingLevel: profile.effort,
+      };
+      const conversation =
+        r.conversationId === null
+          ? await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: settings }, ctx)
+          : await harness.conversation(
+              r.conversationId as Parameters<typeof harness.conversation>[0],
+              ctx,
+            );
+      if (!conversation) throw new Error('Conversation unavailable');
+      if (r.conversationId === null) db.conversation(r.projectId, conversation.id, isolated);
+      if (r.submissionId === null) await conversation.configure(settings, ctx);
+      const files = db.uploads(r.id);
+      const prompt =
+        'ATOMS_RUN ' +
+        r.id +
+        '\n' +
+        db.envelope(r.projectId, r.baseId, r.id, r.prompt, files, profile.context);
+      const content: (TextContent | ImageContent)[] = [
+        { type: 'text', text: prompt },
+        ...files.flatMap((f) =>
+          f.image ? [{ type: 'image' as const, data: f.image.data, mimeType: f.image.mime }] : [],
+        ),
+      ];
+      const submission =
+        (r.submissionId !== null
+          ? await harness.submission(r.submissionId as Parameters<typeof harness.submission>[0], ctx)
+          : undefined) ?? (await conversation.submit({ type: 'input', content, requestId: r.id }, ctx));
+      db.submission(r.id, submission.id);
+      const finished = await submission.wait(ctx);
+      if (!closing)
+        db.drain(
+          r.id,
+          finished.status === 'unanswered'
+            ? readableFailure([finished.reason, finished.detail])
+            : undefined,
+        );
+    } finally {
+      if (isolated && open.delete(harness)) await harness.close(ctx);
+    }
   }
   function wake() {
     if (closing) return;
@@ -219,19 +303,24 @@ export async function createWorker(db: Store) {
             );
         })
         .finally(() => {
+          events.release(r.id);
           running.delete(r.projectId);
           if (!closing) setImmediate(wake);
         });
       running.set(r.projectId, task);
     }
   }
-  harness.resume();
   wake();
   return {
     wake,
     async close() {
       closing = true;
-      await harness.close(ctx);
+      await Promise.allSettled(
+        Array.from(open, (h) => {
+          open.delete(h);
+          return h.close(ctx);
+        }),
+      );
       await Promise.allSettled(running.values());
     },
   };

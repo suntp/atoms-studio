@@ -1,3 +1,4 @@
+import type { ContextMeter, LinkSource, Question } from './workbench.ts';
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type StateSnapshot = { value: Json; rev: number };
 export type Artifact = { title: string; summary: string; html: string; css: string; js: string };
@@ -25,6 +26,13 @@ export type Run = {
   createdAt: number;
   finishedAt: number | null;
   versionId: string | null;
+  kind: 'app' | 'chat' | 'clarify';
+  liveText: string;
+  reasoningSummary: string;
+  sources: LinkSource[];
+  question: Question | null;
+  revision: number;
+  attachments: string[];
 };
 export type Project = {
   id: string;
@@ -46,5 +54,6 @@ export type ProjectDetail = {
   versions: Version[];
   runs: Run[];
   activeId: string | null;
+  context: ContextMeter;
 };
 export type VersionDetail = { version: Version; artifact: Artifact; state: StateSnapshot };

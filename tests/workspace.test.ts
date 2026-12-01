@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Store } from '../server/store.ts';
+import { runTerminal } from '../server/terminal.ts';
+import { startScheduler } from '../server/scheduler.ts';
+import { nextOccurrence } from '../server/workspace-data.ts';
+import { defaultPreferences } from '../shared/workbench.ts';
+const request = {
+  requestId: 'r',
+  baseId: null,
+  choice: 'default' as const,
+  model: 'gpt-6.2-sol' as const,
+  prompt: '这个文件有几行？',
+};
+test('project runtimes may reuse Pi numeric IDs without sharing files, conversation or settings', (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  const a = db.visitor(undefined).id,
+    b = db.visitor(undefined).id,
+    p = db.createProject(a, 'one'),
+    q = db.createProject(b, 'two');
+  const prefs = defaultPreferences();
+  prefs.models['gpt-6.2-sol'] = { context: 16000, effort: 'low' };
+  db.workspace.savePreferences(a, prefs);
+  const run = db.admit(a, p.id, { ...request, uploads: [{ name: 'notes.txt', text: 'red\nblue\n' }] });
+  db.admit(b, q.id, request);
+  db.conversation(p.id, 1, true);
+  db.conversation(q.id, 1, true);
+  const first = db.bound(1, p.id),
+    second = db.bound(1, q.id);
+  assert.equal(first.id, run);
+  assert.notEqual(first.id, second.id);
+  assert.equal(db.policy(first).context, 16000);
+  assert.equal(db.policy(second).context, 400000);
+  assert.equal(db.policy(second).effort, 'high');
+  assert.equal(runTerminal(db.workspace, p.id, 'cat notes.txt | wc -l').output.trim(), '2');
+  assert.throws(() => runTerminal(db.workspace, q.id, 'cat notes.txt'));
+  assert.throws(() => db.workspace.read(p.id, '../notes.txt'));
+  db.answer(first, '文件有两行。');
+  db.drain(run);
+  assert.equal(db.detail(a, p.id).versions.length, 0);
+  assert.equal(db.run(a, run).kind, 'chat');
+  assert.throws(() => db.run(b, run));
+  assert.ok(db.memory(p.id, '', 1000).some((x) => x.assistant === '文件有两行。'));
+});
+test('a due occurrence is admitted once, survives a busy project and meters cached input correctly', (t) => {
+  const old = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'unit-test-only';
+  const db = new Store(':memory:');
+  const clock = startScheduler(db, () => {});
+  t.after(() => {
+    clock.close();
+    db.close();
+    if (old === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = old;
+  });
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, 'Clock'),
+    start = Date.now() + 60000;
+  const id = db.workspace.schedule(owner, {
+    projectId: p.id,
+    prompt: '提醒我',
+    model: 'default',
+    frequency: 'once',
+    zone: 'Asia/Taipei',
+    start,
+  });
+  const blocker = db.admit(owner, p.id, request);
+  clock.tick(start);
+  assert.equal(db.workspace.schedules(owner)[0].nextAt, start);
+  db.drain(blocker);
+  clock.tick(start);
+  clock.tick(start + 1);
+  const s = db.workspace.schedules(owner)[0];
+  assert.equal(s.id, id);
+  assert.equal(s.enabled, false);
+  const r = db.pending()[0];
+  assert.equal(r.id, s.lastRun);
+  assert.equal(db.detail(owner, p.id).runs.length, 2);
+  db.reserve(r, 400);
+  db.settleAttempt(
+    r,
+    r.model,
+    { input: 100, output: 20, cacheRead: 200, cacheWrite: 0 },
+    false,
+    'unit-response',
+    1,
+  );
+  const usage = db.workspace.usage(owner);
+  assert.equal(usage.days[0].input, 300);
+  assert.equal(usage.days[0].cached, 200);
+  assert.equal(usage.requests[0].cost, 10420);
+  const daily = {
+    ...s,
+    frequency: 'daily' as const,
+    start: Date.parse('2026-03-07T14:00:00Z'),
+    zone: 'America/New_York',
+  };
+  assert.equal(new Date(nextOccurrence(daily, daily.start)!).toISOString(), '2026-03-08T13:00:00.000Z');
+});

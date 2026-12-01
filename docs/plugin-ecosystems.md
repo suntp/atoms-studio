@@ -1,0 +1,23 @@
+# Agent 插件与定时任务的设计依据
+
+| 生态 | 官方机制 | Atoms Studio 的取舍 |
+| --- | --- | --- |
+| Pi | pi-ai 提供模型适配。Pi Coding Agent 的 package 可以分发扩展、技能、提示模板和主题。Pi Durable 的扩展可以注册工具和生命周期钩子。 | 继续使用 Pi Durable，多轮运行仅加载本次访客启用的工具扩展。[Pi Packages](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md) · [Pi Durable](https://github.com/earendil-works/pi/tree/v1.7.0/packages/durable) |
+| DeepSeek Harness | 基于 Cordis，将会话、模型、工具等服务拆成可组合插件。插件可以声明所依赖的服务。 | 模型适配、工具实现和权限归属分开，工具始终从宿主获得当前项目身份。[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) |
+| Codex | 插件将工作流技能、连接器和工具打包分发。自动化有自己的计划、提示和结果。 | 在市场显示插件功能，定时任务把结果交回创建时选择的会话。[Codex 插件](https://learn.chatgpt.com/docs/plugins) · [Codex 自动化](https://developers.openai.com/codex/app/automations/) |
+| ZCode | 市场展示官方、社区和额外来源，安装后集中管理；插件可携带技能、命令和 MCP 服务。 | 提供搜索、安装、移除和已安装状态。公开演示使用随版本审阅的内置目录。[ZCode 插件市场](https://zcode.z.ai/cn/docs/plugin) |
+| Kimi Code | 通过清单组织插件，可使用官方或精选市场，也支持固定 Git 版本。技能和 MCP 服务由插件声明。 | 目录使用稳定 ID 与权限范围，访客保存安装选择，每一次运行冻结所用配置。[Kimi Code 插件](https://moonshotai.github.io/kimi-code/en/customization/plugins.html) |
+
+## 运行方式
+
+每个项目单独打开 Pi Harness，运行文件在 `DATA_DIR/agents/<project-id>/pi-runtime.sqlite`。服务复用 Node 进程、OpenAI 连接和业务库。项目文件使用按项目分区的虚拟路径，终端将项目文本送入受限的本地文本命令，支持管道和写回。不同访客和项目的项目编号由服务端校验。旧版的展示历史与独立代码版本继续可读，升级时未完成的旧任务由原共享 Pi 数据库接管。
+
+## 实时信息与用量
+
+公开的推理摘要只采集 Responses 的 `reasoning_summary_text.delta`。回复文本、搜索来源及实际工具事件通过 SSE 发布，重新连接能读取同一任务的最新快照。应用余额显示访客与全站当日预算中较小的可用值，每个模型另显示供应商最近返回的 token 和请求速率配额。供应商组织账户余额须使用相应权限在计费后台查看。[推理摘要](https://developers.openai.com/api/docs/guides/reasoning) · [速率配额](https://developers.openai.com/api/docs/guides/rate-limits) · [组织 Costs API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)
+
+模型默认使用 400,000 tokens 的会话窗口和 high 思考强度。窗口包括预留输出，输入先做 token 估算，完成后记录供应商返回的输入、输出及缓存命中。每轮可多次调用模型，用量页可以分别查看每个调用。联网问答使用 Responses 提供的 Web Search，费用估算含实际搜索次数。[Sol 规格](https://developers.openai.com/api/docs/models/gpt-6.2-sol) · [Astra 规格](https://developers.openai.com/api/docs/models/gpt-6.2-astra) · [联网搜索](https://developers.openai.com/api/docs/guides/tools-web-search) · [计价](https://developers.openai.com/api/docs/pricing)
+
+## 定时与休眠
+
+支持一次、每小时、每天、每周，保存开始时间和 IANA 时区。实例在线时每 10 秒检查到期任务。认领的 Railway VM 会休眠，仓库工作流以约 15 分钟的周期访问健康端点唤醒实例。工作流只使用公开 URL，不接收提示词或模型凭证。设置仓库 Actions 变量 `ATOMS_CLOCK_URL` 为线上 HTTPS 根地址启用该时钟。唤醒消耗正常的 Railway 运行额度。GitHub 排队或服务休眠会产生延迟，恢复后每个任务只补交最近一次应执行的任务。执行记录在对应项目中，与手动提交使用同一套限额。[GitHub Actions 的 schedule 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
