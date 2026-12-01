@@ -1,0 +1,456 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  Check,
+  CheckCircle2,
+  CircleAlert,
+  Code2,
+  Copy,
+  Eye,
+  History,
+  LoaderCircle,
+  Maximize2,
+  Monitor,
+  RefreshCw,
+  Smartphone,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
+import { MODEL_NAMES, terminal } from '../shared/types.ts';
+import { api, errorText, shortDate } from './api.ts';
+import { Composer } from './Composer.tsx';
+import { Preview, type PreviewControl } from './Preview.tsx';
+
+type Props = { id: string; catalog: Catalog; refreshList: () => void; onTitle: (s: string) => void };
+const stages: Record<Run['status'], string> = {
+  queued: '排队中',
+  generating: '正在生成',
+  validating: '正在校验',
+  repairing: '正在修订',
+  succeeded: '已生成',
+  failed: '生成失败',
+};
+export function Workspace({ id, catalog, refreshList, onTitle }: Props) {
+  const [detail, setDetail] = useState<ProjectDetail | null>(null),
+    [error, setError] = useState(''),
+    [network, setNetwork] = useState('');
+  const [draft, setDraft] = useState(() => sessionStorage.getItem('draft:' + id) ?? ''),
+    [choice, setChoice] = useState<ModelChoice>('default'),
+    [posting, setPosting] = useState(false);
+  const [history, setHistory] = useState(false),
+    [pinned, setPinned] = useState<string | null>(null),
+    [version, setVersion] = useState<VersionDetail | null>(null);
+  const [tab, setTab] = useState<'preview' | 'code'>('preview'),
+    [source, setSource] = useState<'html' | 'css' | 'js'>('html'),
+    [mobile, setMobile] = useState<'chat' | 'preview'>('chat');
+  const [phone, setPhone] = useState(false),
+    [epoch, setEpoch] = useState(0),
+    [save, setSave] = useState(''),
+    [frameError, setFrameError] = useState(''),
+    [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false),
+    preview = useRef<PreviewControl>(null),
+    scroll = useRef<HTMLDivElement>(null),
+    requestOrder = useRef(0);
+  const initial = useRef(true),
+    wasActive = useRef(false),
+    head = useRef<string | null>(null),
+    choiceChanged = useRef(false),
+    alive = useRef(true);
+  const request = useRef<{ signature: string; id: string } | null>(null);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      requestOrder.current++;
+    };
+  }, []);
+  const refresh = useCallback(async () => {
+    const order = ++requestOrder.current;
+    try {
+      const result = await api<ProjectDetail>('/projects/' + id);
+      if (!alive.current || order !== requestOrder.current) return;
+      setDetail(result);
+      setNetwork('');
+      onTitle(result.project.title);
+      if (!choiceChanged.current) setChoice(result.project.modelChoice);
+      if (head.current !== result.project.currentId) {
+        if (wasActive.current || initial.current) {
+          setPinned(null);
+          setMobile('preview');
+        }
+        head.current = result.project.currentId;
+        refreshList();
+      }
+      if (wasActive.current && !result.activeId) refreshList();
+      wasActive.current = !!result.activeId;
+      initial.current = false;
+    } catch (e) {
+      if (alive.current && order === requestOrder.current) setNetwork(errorText(e));
+    }
+  }, [id, onTitle, refreshList]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    if (!detail?.activeId && !network) return;
+    const timer = window.setInterval(() => void refresh(), 1800);
+    return () => clearInterval(timer);
+  }, [detail?.activeId, network, refresh]);
+  useEffect(() => {
+    const el = scroll.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [detail?.runs.length, detail?.runs.at(-1)?.trace.length]);
+  useEffect(() => {
+    if (!expanded && !history) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExpanded(false);
+        setHistory(false);
+      }
+    };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [expanded, history]);
+  const selected = pinned ?? detail?.project.currentId ?? null;
+  useEffect(() => {
+    let keep = true;
+    setVersion(null);
+    setFrameError('');
+    setSave('');
+    setCopied(false);
+    if (selected)
+      api<VersionDetail>('/versions/' + selected)
+        .then((v) => {
+          if (keep) setVersion(v);
+        })
+        .catch((e) => {
+          if (keep) setFrameError(errorText(e));
+        });
+    return () => {
+      keep = false;
+    };
+  }, [selected, epoch]);
+  const isHistory = !!selected && selected !== detail?.project.currentId;
+  const changeDraft = (v: string) => {
+    setDraft(v);
+    sessionStorage.setItem('draft:' + id, v);
+  };
+  async function submit() {
+    if (!draft.trim() || posting || detail?.activeId || !detail) return;
+    setPosting(true);
+    setError('');
+    try {
+      await preview.current?.flush();
+      const prompt = draft.trim(),
+        baseVersionId = detail.project.currentId,
+        signature = JSON.stringify([prompt, choice, baseVersionId]);
+      if (request.current?.signature !== signature)
+        request.current = { signature, id: crypto.randomUUID() };
+      await api('/projects/' + id + '/runs', 'POST', {
+        prompt,
+        modelChoice: choice,
+        baseVersionId,
+        clientRequestId: request.current.id,
+      });
+      request.current = null;
+      changeDraft('');
+      setPinned(null);
+      wasActive.current = true;
+      await refresh();
+    } catch (e) {
+      setError(errorText(e));
+      await refresh();
+    } finally {
+      if (alive.current) setPosting(false);
+    }
+  }
+  async function chooseVersion(key: string | null) {
+    try {
+      await preview.current?.flush();
+      setPinned(key);
+      setHistory(false);
+      setTab('preview');
+      setMobile('preview');
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+  async function copy() {
+    if (!version) return;
+    try {
+      await navigator.clipboard.writeText(version.artifact[source]);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setError('无法访问剪贴板，可选中源码复制。');
+    }
+  }
+  const busy = posting || !!detail?.activeId,
+    latest = detail?.runs.at(-1);
+  return (
+    <section className={'workspace mobile-' + mobile + (expanded ? ' expanded' : '')}>
+      <div className="mobile-switch">
+        <button className={mobile === 'chat' ? 'active' : ''} onClick={() => setMobile('chat')}>
+          对话
+        </button>
+        <button className={mobile === 'preview' ? 'active' : ''} onClick={() => setMobile('preview')}>
+          预览
+        </button>
+      </div>
+      <aside className="chat-pane">
+        <div className="pane-label">
+          <span className="small-logo">
+            <Sparkles size={15} />
+          </span>
+          <h2>构建对话</h2>
+        </div>
+        <div className="conversation" ref={scroll}>
+          {network && (
+            <div className="notice" role="alert">
+              {network}
+              <button onClick={() => void refresh()}>重新连接</button>
+            </div>
+          )}
+          {!detail?.runs.length && (
+            <div className="chat-empty">
+              <Sparkles size={24} />
+              <h3>写下第一条需求</h3>
+              <p>从你想解决的问题开始。</p>
+            </div>
+          )}
+          {detail?.runs.map((run) => (
+            <article className="chat-turn" key={run.id}>
+              <div className="chat-meta">
+                你 <time>{shortDate(run.createdAt)}</time>
+              </div>
+              <div className="user-bubble">{run.prompt}</div>
+              <div className="assistant-name">
+                <img src="/mark.svg" alt="" />
+                Atoms <small>{MODEL_NAMES[run.model]}</small>
+              </div>
+              <div className={'run-result ' + (run.status === 'failed' ? 'is-error' : '')} role="status">
+                {run.status === 'failed' ? (
+                  <CircleAlert size={15} />
+                ) : run.status === 'succeeded' ? (
+                  <CheckCircle2 size={15} />
+                ) : (
+                  <LoaderCircle size={15} className="spin" />
+                )}
+                <b>{stages[run.status]}</b>
+              </div>
+              {run.summary && <p className="assistant-text">{run.summary}</p>}
+              {run.error && <p className="assistant-text">{run.error}</p>}
+              <details
+                key={run.id + (terminal(run.status) ? '-done' : '-live')}
+                open={!terminal(run.status)}
+                className="run-trace"
+              >
+                <summary>
+                  运行记录 <span>{run.trace.length}</span>
+                </summary>
+                <ol>
+                  {run.trace.map((step) => (
+                    <li key={step.key}>{step.label}</li>
+                  ))}
+                </ol>
+              </details>
+              {run.versionId && (
+                <button className="version-link" onClick={() => void chooseVersion(run.versionId!)}>
+                  <Eye size={14} />
+                  查看 v{detail.versions.find((v) => v.id === run.versionId)?.number}
+                  <ArrowDown size={12} />
+                </button>
+              )}
+              {run.status === 'failed' && (
+                <button
+                  className="version-link"
+                  onClick={() => {
+                    changeDraft(run.prompt);
+                    setError('');
+                  }}
+                >
+                  重新编辑需求
+                </button>
+              )}
+            </article>
+          ))}
+        </div>
+        <div className="chat-compose">
+          {error && (
+            <div className="notice" role="alert">
+              {error}
+              <button aria-label="关闭提示" onClick={() => setError('')}>
+                <X size={13} />
+              </button>
+            </div>
+          )}
+          <Composer
+            value={draft}
+            onChange={changeDraft}
+            choice={choice}
+            onChoice={(c) => {
+              choiceChanged.current = true;
+              setChoice(c);
+            }}
+            catalog={catalog}
+            disabled={busy || !detail || isHistory}
+            compact
+            onSubmit={() => void submit()}
+          />
+          {isHistory && (
+            <button className="current-link" onClick={() => void chooseVersion(null)}>
+              回到当前版本继续修改
+            </button>
+          )}
+        </div>
+      </aside>
+      <div className="canvas-pane">
+        <div className="canvas-toolbar">
+          <div className="view-tabs">
+            <button className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}>
+              <Eye size={15} />
+              预览
+            </button>
+            <button className={tab === 'code' ? 'active' : ''} onClick={() => setTab('code')}>
+              <Code2 size={15} />
+              源码
+            </button>
+          </div>
+          <div className="canvas-tools">
+            <button
+              className="icon-button desktop-tool"
+              title="切换预览尺寸"
+              aria-label="切换预览尺寸"
+              onClick={() => setPhone(!phone)}
+            >
+              {phone ? <Smartphone size={16} /> : <Monitor size={16} />}
+            </button>
+            <button
+              className="icon-button"
+              title="刷新预览"
+              aria-label="刷新预览"
+              disabled={!selected}
+              onClick={() => setEpoch((x) => x + 1)}
+            >
+              <RefreshCw size={15} />
+            </button>
+            <button
+              className="history-toggle"
+              onClick={() => setHistory(!history)}
+              aria-expanded={history}
+            >
+              <History size={15} />
+              <span>历史</span>
+            </button>
+            <button
+              className="icon-button desktop-tool"
+              title="切换宽屏"
+              aria-label="切换宽屏"
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? <X size={16} /> : <Maximize2 size={16} />}
+            </button>
+          </div>
+        </div>
+        {history && (
+          <div className="history-pop">
+            <div className="section-head">
+              <h3>版本历史</h3>
+              <button className="icon-button" aria-label="关闭历史" onClick={() => setHistory(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            {!detail?.versions.length && <p>生成成功后将在这里保存版本。</p>}
+            {detail?.versions.map((v) => (
+              <button
+                key={v.id}
+                className={selected === v.id ? 'selected' : ''}
+                onClick={() => void chooseVersion(v.id)}
+              >
+                <span className="version-num">v{v.number}</span>
+                <span>
+                  <b>{v.title}</b>
+                  <small>
+                    {v.model} · {shortDate(v.createdAt)}
+                  </small>
+                </span>
+                {selected === v.id && <Check size={15} />}
+              </button>
+            ))}
+          </div>
+        )}
+        {version && (
+          <div className="document-bar">
+            <span>
+              <i className="live-dot" />
+              {version.artifact.title}
+            </span>
+            <small>
+              v{version.version.number} · {isHistory ? '历史试用' : save || '当前版本'}
+            </small>
+            {isHistory && <button onClick={() => void chooseVersion(null)}>回到当前版</button>}
+          </div>
+        )}
+        {frameError && (
+          <div className="notice frame-notice" role="alert">
+            {frameError}
+            <button onClick={() => setEpoch((x) => x + 1)}>重新载入</button>
+          </div>
+        )}
+        <div className={'surface ' + (phone ? 'phone-surface' : '')} hidden={tab !== 'preview'}>
+          {version ? (
+            <Preview
+              ref={preview}
+              key={version.version.id + ':' + epoch}
+              data={version}
+              historical={isHistory}
+              onStatus={setSave}
+              onError={setFrameError}
+            />
+          ) : (
+            <div className="canvas-empty">
+              <span className="empty-orbit">
+                <img src="/mark.svg" alt="" />
+              </span>
+              <h3>{busy ? '正在构建你的应用' : selected ? '正在载入预览' : '应用预览'}</h3>
+              <p>
+                {busy
+                  ? (latest?.trace.at(-1)?.label ?? '准备执行')
+                  : selected
+                    ? '读取已保存的版本'
+                    : '生成完成后，在这里直接使用你的应用。'}
+              </p>
+              {busy && <div className="activity-line" />}
+            </div>
+          )}
+        </div>
+        {tab === 'code' && (
+          <div className="code-panel">
+            <div className="code-tabs">
+              {(['html', 'css', 'js'] as const).map((k) => (
+                <button
+                  className={source === k ? 'selected' : ''}
+                  key={k}
+                  onClick={() => {
+                    setSource(k);
+                    setCopied(false);
+                  }}
+                >
+                  {k.toUpperCase()}
+                </button>
+              ))}
+              <button className="copy-code" disabled={!version} onClick={() => void copy()}>
+                {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? '已复制' : '复制'}
+              </button>
+            </div>
+            <pre tabIndex={0}>
+              <code>{version?.artifact[source] ?? '版本保存后可查看源码。'}</code>
+            </pre>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

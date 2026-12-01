@@ -1,0 +1,488 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { config, prices, PublicError } from './config.ts';
+import { artifactHash, stateJson } from './validation.ts';
+import type {
+  Artifact,
+  Json,
+  ModelId,
+  ModelChoice,
+  Project,
+  ProjectDetail,
+  Run,
+  StateSnapshot,
+  Trace,
+  Version,
+  VersionDetail,
+} from '../shared/types.ts';
+
+const projectCols =
+  'id,title,model_choice AS modelChoice,current_version_id AS currentId,updated_at AS updatedAt';
+const runCols = `r.id,r.project_id AS projectId,r.client_request_id AS requestId,r.base_version_id AS baseId,
+ r.user_prompt AS prompt,r.resolved_model AS model,r.status,r.assistant_summary AS summary,r.error_message AS error,
+ r.trace_json AS trace,r.created_at AS createdAt,r.finished_at AS finishedAt,v.id AS versionId`;
+const versionCols = `v.id,v.version_no AS number,v.title,COALESCE((SELECT actual_model FROM run_attempts
+ WHERE run_id=r.id AND actual_model IS NOT NULL ORDER BY attempt_no DESC LIMIT 1),r.resolved_model) AS model,
+ r.assistant_summary AS summary,v.created_at AS createdAt`;
+const now = Date.now;
+const dayStart = () => Math.floor(now() / 86_400_000) * 86_400_000;
+type RawRun = Omit<Run, 'trace'> & { trace: string };
+export type Work = {
+  id: string;
+  projectId: string;
+  baseId: string | null;
+  model: ModelId;
+  prompt: string;
+  conversationId: number | null;
+  submissionId: number | null;
+  status: Run['status'];
+  invalid: number;
+};
+const workCols = `r.id,r.project_id AS projectId,r.base_version_id AS baseId,r.resolved_model AS model,
+ r.user_prompt AS prompt,p.agent_conversation_id AS conversationId,r.agent_submission_id AS submissionId,r.status,json_array_length(r.rejected_calls) AS invalid`;
+type Input = {
+  requestId: string;
+  baseId: string | null;
+  choice: ModelChoice;
+  model: ModelId;
+  prompt: string;
+};
+type UsageCounts = { input: number; output: number; cacheRead: number; cacheWrite: number };
+
+export class Store {
+  private db: DatabaseSync;
+  constructor(path?: string) {
+    if (!path) mkdirSync(config.directory, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path ?? join(config.directory, 'atoms.sqlite'));
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+    if (!this.one<{ user_version: number }>('PRAGMA user_version')?.user_version) {
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=1');
+      });
+    }
+  }
+  close() {
+    this.db.close();
+  }
+  private one<T>(sql: string, ...p: SQLInputValue[]): T | undefined {
+    return this.db.prepare(sql).get(...p) as T | undefined;
+  }
+  private rows<T>(sql: string, ...p: SQLInputValue[]): T[] {
+    return this.db.prepare(sql).all(...p) as T[];
+  }
+  private exec(sql: string, ...p: SQLInputValue[]) {
+    return this.db.prepare(sql).run(...p);
+  }
+  private transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  private count(sql: string, ...p: SQLInputValue[]) {
+    return this.one<{ n: number }>(sql, ...p)!.n;
+  }
+  visitor(token: string | undefined): { id: string; token?: string } {
+    const digest = (s: string) => createHash('sha256').update(s).digest();
+    if (token && /^[\w-]{43}$/.test(token)) {
+      const v = this.one<{ id: string }>('SELECT id FROM visitors WHERE token_hash=?', digest(token));
+      if (v) return v;
+    }
+    const id = randomUUID(),
+      fresh = randomBytes(32).toString('base64url');
+    this.exec(
+      'INSERT INTO visitors(id,token_hash,created_at,last_seen_at) VALUES(?,?,?,?)',
+      id,
+      digest(fresh),
+      now(),
+      now(),
+    );
+    return { id, token: fresh };
+  }
+  projects(visitor: string) {
+    return this.rows<Project>(
+      `SELECT ${projectCols} FROM projects WHERE visitor_id=? ORDER BY updated_at DESC,id`,
+      visitor,
+    );
+  }
+  project(visitor: string, id: string) {
+    const p = this.one<Project>(
+      `SELECT ${projectCols} FROM projects WHERE visitor_id=? AND id=?`,
+      visitor,
+      id,
+    );
+    if (!p) throw new PublicError(404, '找不到这个项目。');
+    return p;
+  }
+  createProject(visitor: string, title: string) {
+    if (this.count('SELECT COUNT(*) n FROM projects WHERE visitor_id=?', visitor) >= config.maxProjects)
+      throw new PublicError(429, '此工作区的项目数量已达上限。');
+    const id = randomUUID();
+    this.exec(
+      'INSERT INTO projects(id,visitor_id,title,created_at,updated_at) VALUES(?,?,?,?,?)',
+      id,
+      visitor,
+      title,
+      now(),
+      now(),
+    );
+    return this.project(visitor, id);
+  }
+  detail(visitor: string, id: string): ProjectDetail {
+    const project = this.project(visitor, id);
+    const runs = this.rows<RawRun>(
+      `SELECT ${runCols} FROM runs r LEFT JOIN versions v ON v.run_id=r.id
+      WHERE r.project_id=? ORDER BY r.created_at,r.rowid`,
+      id,
+    ).map((r) => ({ ...r, trace: JSON.parse(r.trace) as Trace[] }));
+    const versions = this.rows<Version>(
+      `SELECT ${versionCols} FROM versions v JOIN runs r ON r.id=v.run_id WHERE v.project_id=? ORDER BY v.version_no DESC`,
+      id,
+    );
+    const activeId =
+      this.one<{ id: string }>('SELECT id FROM runs WHERE project_id=? AND drained=0', id)?.id ?? null;
+    return { project, versions, runs, activeId };
+  }
+  run(visitor: string, id: string): Run {
+    const r = this.one<RawRun>(
+      `SELECT ${runCols} FROM runs r JOIN projects p ON p.id=r.project_id LEFT JOIN versions v ON v.run_id=r.id WHERE p.visitor_id=? AND r.id=?`,
+      visitor,
+      id,
+    );
+    if (!r) throw new PublicError(404, '找不到这次生成。');
+    return { ...r, trace: JSON.parse(r.trace) };
+  }
+  version(visitor: string, id: string): VersionDetail {
+    const v = this.one<
+      Version & { html: string; css: string; js: string; state_json: string; rev: number }
+    >(
+      `SELECT ${versionCols},v.html,v.css,v.js,s.state_json,s.rev
+      FROM versions v JOIN projects p ON p.id=v.project_id JOIN runs r ON r.id=v.run_id JOIN preview_state s ON s.version_id=v.id
+      WHERE v.id=? AND p.visitor_id=?`,
+      id,
+      visitor,
+    );
+    if (!v) throw new PublicError(404, '找不到此版本。');
+    const { html, css, js, state_json, rev, ...version } = v;
+    return {
+      version,
+      artifact: { title: v.title, summary: v.summary, html, css, js },
+      state: { value: JSON.parse(state_json), rev },
+    };
+  }
+  saveState(visitor: string, id: string, value: Json, expectedRev: number): StateSnapshot {
+    const encoded = stateJson(value);
+    const changed = this.exec(
+      `UPDATE preview_state SET state_json=?,rev=rev+1,updated_at=? WHERE version_id=? AND rev=?
+      AND EXISTS (SELECT 1 FROM projects WHERE visitor_id=? AND current_version_id=?)`,
+      encoded,
+      now(),
+      id,
+      expectedRev,
+      visitor,
+      id,
+    );
+    if (!changed.changes) {
+      this.version(visitor, id);
+      throw new PublicError(409, '此版本或数据已更新。请重新载入预览后再试。');
+    }
+    return { value, rev: expectedRev + 1 };
+  }
+  admit(visitor: string, projectId: string, input: Input) {
+    return this.transaction(() => {
+      const p = this.project(visitor, projectId);
+      const old = this.one<{ id: string; prompt: string; base: string | null; choice: string }>(
+        'SELECT id,user_prompt AS prompt,base_version_id AS base,requested_choice AS choice FROM runs WHERE project_id=? AND client_request_id=?',
+        projectId,
+        input.requestId,
+      );
+      if (old) {
+        if (old.prompt !== input.prompt || old.base !== input.baseId || old.choice !== input.choice)
+          throw new PublicError(409, '这次请求的内容已改变，请重新提交。');
+        return old.id;
+      }
+      if (p.currentId !== input.baseId) throw new PublicError(409, '项目已有更新，请先刷新。');
+      if (this.one('SELECT id FROM runs WHERE project_id=? AND drained=0', projectId))
+        throw new PublicError(409, '项目正在生成，请稍候。');
+      if (this.count('SELECT COUNT(*) n FROM runs WHERE drained=0') >= 10)
+        throw new PublicError(429, '工作台排队中，请稍后重试。');
+      if (
+        this.count(
+          'SELECT COUNT(*) n FROM runs r JOIN projects p ON p.id=r.project_id WHERE p.visitor_id=? AND r.created_at>=?',
+          visitor,
+          dayStart(),
+        ) >= 16
+      )
+        throw new PublicError(429, '今日生成次数已用完。');
+      const id = randomUUID(),
+        at = now();
+      this.exec(
+        `INSERT INTO runs(id,project_id,client_request_id,base_version_id,user_prompt,requested_choice,resolved_model,status,created_at,trace_json)
+        VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+        id,
+        projectId,
+        input.requestId,
+        input.baseId,
+        input.prompt,
+        input.choice,
+        input.model,
+        at,
+        JSON.stringify([{ key: 'queue', label: '任务已接收', at }]),
+      );
+      this.exec(
+        'UPDATE projects SET updated_at=?,model_choice=? WHERE id=?',
+        at,
+        input.choice,
+        projectId,
+      );
+      return id;
+    });
+  }
+  pending() {
+    return this.rows<Work>(
+      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE drained=0 ORDER BY r.created_at,r.rowid`,
+    );
+  }
+  bound(conversationId: number): Work {
+    const r = this.one<Work>(
+      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE p.agent_conversation_id=? AND r.drained=0`,
+      conversationId,
+    );
+    if (!r) throw new Error('No active project run');
+    return r;
+  }
+  conversation(projectId: string, id: number) {
+    this.exec(
+      'UPDATE projects SET agent_conversation_id=? WHERE id=? AND agent_conversation_id IS NULL',
+      id,
+      projectId,
+    );
+  }
+  submission(id: string, sub: number) {
+    this.exec('UPDATE runs SET agent_submission_id=? WHERE id=?', sub, id);
+  }
+  trace(id: string, key: string, label: string, status?: Run['status']) {
+    const row = this.one<{ json: string; status: string }>(
+      'SELECT trace_json AS json,status FROM runs WHERE id=?',
+      id,
+    );
+    if (!row || row.status === 'succeeded' || row.status === 'failed') return;
+    const list = JSON.parse(row.json) as Trace[];
+    if (!list.some((s) => s.key === key)) list.push({ key, label, at: now() });
+    this.exec(
+      'UPDATE runs SET trace_json=?,status=? WHERE id=?',
+      JSON.stringify(list.slice(-20)),
+      status ?? row.status,
+      id,
+    );
+  }
+  base(r: Work) {
+    if (!r.baseId) return null;
+    const base = this.one<{
+      title: string;
+      html: string;
+      css: string;
+      js: string;
+      requirements_json: string;
+    }>(
+      'SELECT title,html,css,js,requirements_json FROM versions WHERE id=? AND project_id=?',
+      r.baseId,
+      r.projectId,
+    );
+    if (!base) throw new Error('Missing base version');
+    return {
+      title: base.title,
+      html: base.html,
+      css: base.css,
+      js: base.js,
+      requirements: JSON.parse(base.requirements_json) as string[],
+    };
+  }
+  reserve(r: Work, inputBytes: number) {
+    this.transaction(() => {
+      if (r.status === 'succeeded' || r.status === 'failed')
+        throw new PublicError(409, '该次运行已结束。');
+      const n = this.count('SELECT COUNT(*) n FROM run_attempts WHERE run_id=?', r.id);
+      if (n >= config.maxCalls) throw new PublicError(429, '已达到本轮模型调用上限。');
+      if (inputBytes > 160_000) throw new PublicError(413, '当前上下文过大，请缩小修改范围。');
+      const rate = prices(r.model),
+        reserved = Math.ceil(
+          Math.max(rate.input, rate.cacheWrite) * (inputBytes + 512) + rate.output * config.maxOutput,
+        );
+      const usage = `SELECT COALESCE(SUM(COALESCE(a.estimated_usd_micros,a.reserved_usd_micros)),0) n FROM run_attempts a JOIN runs r ON r.id=a.run_id JOIN projects p ON p.id=r.project_id WHERE a.started_at>=?`;
+      const visitor = this.one<{ id: string }>(
+        'SELECT visitor_id AS id FROM projects WHERE id=?',
+        r.projectId,
+      )!.id;
+      if (
+        this.count(usage, dayStart()) + reserved > config.dailyMicros ||
+        this.count(usage + ' AND p.visitor_id=?', dayStart(), visitor) + reserved > config.visitorMicros
+      )
+        throw new PublicError(429, '今日生成预算已用完，已有版本仍可使用。');
+      this.exec(
+        `INSERT INTO run_attempts(run_id,attempt_no,purpose,outcome,reserved_usd_micros,started_at) VALUES(?,?,?,'started',?,?)`,
+        r.id,
+        n + 1,
+        r.invalid ? 'repair' : n ? 'continue' : 'generate',
+        reserved,
+        now(),
+      );
+      this.trace(
+        r.id,
+        'model-' + (n + 1),
+        r.invalid ? '根据诊断修订候选' : n ? '处理工具结果' : '模型开始生成',
+        r.invalid ? 'repairing' : 'generating',
+      );
+    });
+  }
+  settleAttempt(r: Work, model: string, usage: UsageCounts, error: boolean, responseId?: string) {
+    const p = prices(r.model);
+    const cost = Math.ceil(
+      usage.input * p.input +
+        usage.output * p.output +
+        usage.cacheRead * p.cacheRead +
+        usage.cacheWrite * p.cacheWrite,
+    );
+    if (!Number.isFinite(cost)) return;
+    this.exec(
+      `UPDATE run_attempts SET outcome=?,actual_model=?,provider_response_id=?,usage_json=?,estimated_usd_micros=?,ended_at=? WHERE run_id=? AND attempt_no=(SELECT MAX(attempt_no) FROM run_attempts WHERE run_id=?) AND outcome='started'`,
+      error ? 'error' : 'ok',
+      model,
+      responseId ?? null,
+      JSON.stringify(usage),
+      error && cost === 0 ? null : Math.max(0, cost),
+      now(),
+      r.id,
+      r.id,
+    );
+  }
+  rejected(r: Work, callId: string, why: string[]) {
+    return this.transaction(() => {
+      const row = this.one<{ calls: string }>(
+        'SELECT rejected_calls AS calls FROM runs WHERE id=?',
+        r.id,
+      )!;
+      const calls = JSON.parse(row.calls) as string[];
+      const seen = calls.indexOf(callId);
+      if (seen !== -1) return seen + 1;
+      if (calls.length >= 2) return 2;
+      calls.push(callId);
+      this.exec('UPDATE runs SET rejected_calls=? WHERE id=?', JSON.stringify(calls), r.id);
+      this.trace(r.id, 'invalid-' + calls.length, why[0].slice(0, 160), 'repairing');
+      return calls.length;
+    });
+  }
+  stage(r: Work, a: Artifact) {
+    const hash = artifactHash(a);
+    this.exec(
+      'INSERT OR IGNORE INTO run_candidates VALUES(?,?,?,?)',
+      r.id,
+      hash,
+      JSON.stringify(a),
+      now(),
+    );
+    this.trace(r.id, 'valid', '源码检查通过', 'validating');
+    return hash;
+  }
+  commit(r: Work, hash: string) {
+    return this.transaction(() => {
+      const existing = this.one<{ id: string; source_hash: string }>(
+        'SELECT id,source_hash FROM versions WHERE run_id=?',
+        r.id,
+      );
+      if (existing) {
+        if (existing.source_hash !== hash) throw new PublicError(409, '本轮已经提交了另一份候选。');
+        return existing.id;
+      }
+      const cand = this.one<{ artifact_json: string }>(
+        'SELECT artifact_json FROM run_candidates WHERE run_id=? AND candidate_hash=?',
+        r.id,
+        hash,
+      );
+      if (!cand) throw new PublicError(422, '请先检查并使用本轮返回的候选编号。');
+      const project = this.one<{ current_version_id: string | null }>(
+        'SELECT current_version_id FROM projects WHERE id=?',
+        r.projectId,
+      )!;
+      if (project.current_version_id !== r.baseId || r.status === 'failed')
+        throw new PublicError(409, '项目基线已变化。');
+      const a = JSON.parse(cand.artifact_json) as Artifact,
+        at = now(),
+        id = randomUUID();
+      const number = this.count(
+        'SELECT COALESCE(MAX(version_no),0)+1 n FROM versions WHERE project_id=?',
+        r.projectId,
+      );
+      const requirements = [...(this.base(r)?.requirements ?? []), r.prompt].slice(-8);
+      this.exec(
+        `INSERT INTO versions(id,project_id,run_id,version_no,parent_version_id,source_hash,title,html,css,js,requirements_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id,
+        r.projectId,
+        r.id,
+        number,
+        r.baseId,
+        hash,
+        a.title,
+        a.html,
+        a.css,
+        a.js,
+        JSON.stringify(requirements),
+        at,
+      );
+      const initial = r.baseId
+        ? this.one<{ state_json: string }>(
+            'SELECT state_json FROM preview_state WHERE version_id=?',
+            r.baseId,
+          )!.state_json
+        : '{}';
+      this.exec(
+        'INSERT INTO preview_state(version_id,state_json,updated_at) VALUES(?,?,?)',
+        id,
+        initial,
+        at,
+      );
+      this.exec(
+        'UPDATE projects SET current_version_id=?,title=?,updated_at=? WHERE id=?',
+        id,
+        a.title,
+        at,
+        r.projectId,
+      );
+      this.trace(r.id, 'commit', `已保存 v${number}`);
+      this.exec(
+        "UPDATE runs SET status='succeeded',assistant_summary=?,finished_at=? WHERE id=?",
+        a.summary,
+        at,
+        r.id,
+      );
+      this.exec('DELETE FROM run_candidates WHERE run_id=?', r.id);
+      return id;
+    });
+  }
+  drain(id: string, reason?: string) {
+    this.transaction(() => {
+      const row = this.one<{ status: string }>('SELECT status FROM runs WHERE id=?', id);
+      if (!row) return;
+      if (row.status !== 'succeeded' && row.status !== 'failed') {
+        const message = reason ?? '模型结束了本轮，但未提交通过检查的版本。请缩小改动后重试。';
+        this.trace(id, 'failed', message);
+        this.exec(
+          "UPDATE runs SET status='failed',error_message=?,finished_at=? WHERE id=?",
+          message,
+          now(),
+          id,
+        );
+      }
+      this.exec('UPDATE runs SET drained=1 WHERE id=?', id);
+      this.exec('DELETE FROM run_candidates WHERE run_id=?', id);
+    });
+  }
+}

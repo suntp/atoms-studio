@@ -1,0 +1,125 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import type { VersionDetail, StateSnapshot } from '../shared/types.ts';
+import { api, errorText } from './api.ts';
+import runtime from './preview-runtime.js?raw';
+
+function frameDocument(v: VersionDetail) {
+  const nonce = crypto.randomUUID().replaceAll('-', '');
+  const data = JSON.stringify(v.artifact)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#202333}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">${runtime}</script></body></html>`;
+}
+export type PreviewControl = { flush: () => Promise<void> };
+type Props = {
+  data: VersionDetail;
+  historical: boolean;
+  onStatus: (s: string) => void;
+  onError: (s: string) => void;
+};
+export const Preview = forwardRef<PreviewControl, Props>(function Preview(
+  { data, historical, onStatus, onError },
+  ref,
+) {
+  const holder = useRef<HTMLDivElement>(null),
+    flush = useRef<() => Promise<void>>(() => Promise.resolve());
+  const callbacks = useRef({ onStatus, onError });
+  callbacks.current = { onStatus, onError };
+  useImperativeHandle(ref, () => ({ flush: () => flush.current() }), []);
+  useEffect(() => {
+    const host = holder.current!;
+    let snapshot = data.state,
+      connected = false,
+      closed = false,
+      seq = 0,
+      rateStart = 0,
+      calls = 0;
+    const frame = document.createElement('iframe');
+    frame.title = `${data.artifact.title}的可操作预览`;
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.referrerPolicy = 'no-referrer';
+    const channel = new MessageChannel();
+    const waits = new Map<number, { resolve: () => void; reject: (e: Error) => void; timer: number }>();
+    flush.current = () =>
+      connected && !historical
+        ? new Promise<void>((resolve, reject) => {
+            const id = ++seq,
+              timer = window.setTimeout(() => {
+                waits.delete(id);
+                reject(new Error('预览还有未确认的数据，请稍后再试。'));
+              }, 22000);
+            waits.set(id, { resolve, reject, timer });
+            channel.port1.postMessage({ type: 'flush', id });
+          })
+        : Promise.resolve();
+    channel.port1.onmessage = async ({ data: m }) => {
+      if (closed || !m || typeof m !== 'object') return;
+      if (m.type === 'flushed') {
+        const wait = waits.get(m.id);
+        if (wait) {
+          waits.delete(m.id);
+          clearTimeout(wait.timer);
+          if (m.error) wait.reject(new Error(String(m.error).slice(0, 180)));
+          else wait.resolve();
+        }
+        return;
+      }
+      if (m.type === 'runtime-error') {
+        callbacks.current.onError(String(m.message ?? '预览运行异常').slice(0, 160));
+        return;
+      }
+      if (m.type !== 'request' || !Number.isSafeInteger(m.id)) return;
+      try {
+        if (Date.now() - rateStart > 1000) {
+          rateStart = Date.now();
+          calls = 0;
+        }
+        if (++calls > 80) throw new Error('操作过快，请稍候。');
+        if (m.op === 'save') {
+          if (!Number.isSafeInteger(m.expectedRev) || m.expectedRev !== snapshot.rev)
+            throw new Error('数据版本有冲突，请刷新预览。');
+          if (!Object.hasOwn(m, 'value') || new Blob([JSON.stringify(m.value)]).size > 48000)
+            throw new Error('保存数据超过大小限制。');
+          if (historical) snapshot = { value: m.value, rev: snapshot.rev + 1 };
+          else {
+            callbacks.current.onStatus('保存中');
+            snapshot = await api<StateSnapshot>('/versions/' + data.version.id + '/state', 'PUT', {
+              value: m.value,
+              expectedRev: m.expectedRev,
+            });
+            if (!closed) callbacks.current.onStatus('数据已保存');
+          }
+        } else if (m.op !== 'load') throw new Error('未知的状态操作。');
+        if (!closed) channel.port1.postMessage({ type: 'reply', id: m.id, result: snapshot });
+      } catch (e) {
+        if (!closed) {
+          const err = errorText(e);
+          callbacks.current.onStatus('保存失败');
+          callbacks.current.onError(err);
+          channel.port1.postMessage({ type: 'reply', id: m.id, error: err });
+        }
+      }
+    };
+    frame.onload = () => {
+      if (connected || closed) return;
+      connected = true;
+      frame.contentWindow?.postMessage({ type: 'atoms-connect' }, '*', [channel.port2]);
+    };
+    frame.srcdoc = frameDocument(data);
+    host.replaceChildren(frame);
+    return () => {
+      closed = true;
+      channel.port1.close();
+      frame.onload = null;
+      frame.remove();
+      flush.current = () => Promise.resolve();
+      for (const w of waits.values()) {
+        clearTimeout(w.timer);
+        w.reject(new Error('预览已切换。'));
+      }
+    };
+  }, [data, historical]);
+  return <div className="preview-host" ref={holder} />;
+});
