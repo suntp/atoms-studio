@@ -2,6 +2,8 @@
 
 Atoms Studio 把自然语言需求生成为可操作的单页网页。打开工作台，选择模型，输入需求。生成完成后可以直接操作预览、检查 HTML / CSS / JavaScript，或用下一条消息修改应用。每次成功修改都会保留旧版本。
 
+[在线体验 Atoms Studio](https://preview-a6f008578c69d3da.up.railway.app) · [作品说明与验收结果](docs/submission.md)
+
 ## 体验一个完整项目
 
 1. 打开工作台，点「午餐现场计票」，也可以写入自己的需求。选择 GPT-6.2 Sol 或 GPT-6.2 Astra，点「生成应用」。
@@ -39,7 +41,7 @@ npm start
 
 ## 存储与部署
 
-服务采用单进程、单副本和本地持久卷。`DATA_DIR` 下的 `atoms.sqlite` 保存业务数据，`pi-runtime.sqlite` 保存 Pi 的 conversation、submission、任务及工具执行记录。备份时应停服复制整个目录，或对两库使用协调一致的 SQLite 备份。SQLite WAL 运行中可能产生 `-wal` 和 `-shm` 文件。
+在线演示运行在已认领的 Railway VM 上。Docker 将 VM 的数据目录挂载到容器的 `/data`，并通过 `unless-stopped` 自动重启工作台。`DATA_DIR` 下的 `atoms.sqlite` 保存业务数据，`pi-runtime.sqlite` 保存 Pi 的 conversation、submission、任务及工具执行记录。备份时应停服复制整个目录，或对两库使用协调一致的 SQLite 备份。SQLite WAL 运行中可能产生 `-wal` 和 `-shm` 文件。
 
 | 业务表 | 保存内容 |
 | --- | --- |
