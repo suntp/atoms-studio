@@ -1513,6 +1513,7 @@ a {
   }
   .thumb {
     height: 76px;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   }
   .mini {
     transform: scale(0.53) rotate(-3deg);
@@ -1533,7 +1534,10 @@ a {
     font-size: 14px;
   }
   .hero-copy {
-    max-width: 84%;
+    max-width: 100%;
+  }
+  .hero-copy p {
+    max-width: 67%;
   }
   .art-stack {
     right: 1%;
