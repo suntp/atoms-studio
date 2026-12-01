@@ -75,6 +75,7 @@ export type LinkSource = { title: string; url: string };
 export type Question = { question: string; options: string[] };
 export type UsageRow = {
   runId: string;
+  contextLimit: number | null;
   projectTitle: string;
   number: number;
   model: ModelId;

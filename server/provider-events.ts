@@ -14,6 +14,9 @@ type PublicBlock = {
   action?: { sources?: PublicBlock[] };
   id?: string;
   name?: string;
+  text?: string;
+  phase?: string;
+  summary?: PublicBlock[];
   start_index?: number;
   end_index?: number;
 };
@@ -27,6 +30,7 @@ type Wire = {
 type Snapshot = {
   text: string;
   summary: string;
+  summaryAtStart: number;
   sources: LinkSource[];
   searchIds: Set<string>;
   citations: { end: number; url: string }[];
@@ -72,7 +76,7 @@ export class ProviderEvents {
             await options?.onResponse?.(r, m);
           },
           onProviderStreamEvent: async (e, m) => {
-            this.observe(id, e as Wire);
+            this.accept(id, e as Wire);
             await options?.onProviderStreamEvent?.(e, m);
           },
         });
@@ -87,6 +91,7 @@ export class ProviderEvents {
       s = {
         text: '',
         summary: saved.summary,
+        summaryAtStart: saved.summary.length,
         sources: saved.sources,
         searchIds: new Set(),
         citations: [],
@@ -97,8 +102,9 @@ export class ProviderEvents {
     s.searchIds.clear();
     s.citations = [];
     if (s.summary) s.summary += '\n';
+    s.summaryAtStart = s.summary.length;
   }
-  private observe(id: string, e: Wire) {
+  accept(id: string, e: Wire) {
     const s = this.states.get(id);
     if (!s) return;
     const add = (b: PublicBlock) => {
@@ -119,6 +125,20 @@ export class ProviderEvents {
       }
     };
     const item = (b: PublicBlock) => {
+      if (b.type === 'reasoning' && s.summary.length === s.summaryAtStart) {
+        const published = b.summary
+          ?.filter((p) => p.type === 'summary_text' && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('\n');
+        if (published) s.summary = (s.summary + published).slice(0, 18000);
+      }
+      if (b.type === 'message' && b.phase === 'commentary') {
+        const line = b.content
+          ?.filter((p) => p.type === 'output_text')
+          .map((p) => p.text)
+          .join('');
+        if (line) this.db.trace(id, 'comment-' + b.id, line.slice(0, 260));
+      }
       if (b.type === 'web_search_call') {
         if (b.id) s.searchIds.add(b.id);
         for (const x of b.action?.sources ?? []) add(x);
@@ -135,15 +155,20 @@ export class ProviderEvents {
               s.citations.push({ end: a.end_index, url: a.url });
           }
     };
-    if (e.type === 'response.output_text.delta') s.text = (s.text + (e.delta ?? '')).slice(0, 64000);
-    else if (e.type === 'response.reasoning_summary_text.delta')
+    if (e.type === 'response.output_text.delta') {
+      if (!s.text) this.db.trace(id, 'writing', '正在输出回复');
+      s.text = (s.text + (e.delta ?? '')).slice(0, 64000);
+    } else if (e.type === 'response.reasoning_summary_text.delta')
       s.summary = (s.summary + (e.delta ?? '')).slice(0, 18000);
     else if (e.type === 'response.output_text.annotation.added' && e.annotation) add(e.annotation);
+    else if (e.type === 'response.output_item.added' && e.item?.type === 'reasoning')
+      this.db.trace(id, 'analyze-' + e.item.id, '模型正在分析当前输入');
     else if (e.type === 'response.output_item.added' && e.item?.type === 'web_search_call') {
       this.db.trace(id, 'search-' + (e.item.id ?? ''), '正在联网检索资料');
       item(e.item);
     } else if (e.type === 'response.output_item.added' && e.item?.type === 'function_call') {
       const names: Record<string, string> = {
+        reportProgress: '发布处理计划',
         readVersion: '读取基线',
         checkApp: '校验候选源码',
         commitApp: '保存应用',

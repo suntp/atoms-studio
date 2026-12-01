@@ -202,6 +202,11 @@ export class Store {
       versions,
       runs,
       activeId,
+      nextScheduledAt:
+        this.one<{ next: number | null }>(
+          'SELECT min(next_at) AS next FROM schedules WHERE project_id=? AND enabled=1',
+          id,
+        )?.next ?? null,
       context: this.contextMeter(id, prefs.models[model].context),
     };
   }
@@ -600,7 +605,7 @@ export class Store {
       const row = this.one<{ status: string }>('SELECT status FROM runs WHERE id=?', id);
       if (!row) return;
       if (row.status !== 'succeeded' && row.status !== 'failed') {
-        const message = reason ?? '模型结束了本轮，但未提交通过检查的版本。请缩小改动后重试。';
+        const message = reason ?? '模型结束了本轮，但没有返回完整回复或应用。请缩小范围后重试。';
         this.trace(id, 'failed', message);
         this.exec(
           "UPDATE runs SET status='failed',error_message=?,finished_at=? WHERE id=?",
@@ -618,6 +623,9 @@ export class Store {
     return r.profile
       ? JSON.parse(r.profile)
       : { ...defaultPreferences().models[r.model], installed: defaultPreferences().installed };
+  }
+  searched(id: string) {
+    return !!this.one('SELECT 1 FROM run_attempts WHERE run_id=? AND web_calls>0 LIMIT 1', id);
   }
   savedLive(id: string) {
     const row = this.one<{ s: string; links: string }>(

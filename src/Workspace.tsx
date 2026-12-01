@@ -47,7 +47,8 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     [toolsOpen, setToolsOpen] = useState(false),
     [audit, setAudit] = useState<UiAudit | null>(null),
     [showAudit, setShowAudit] = useState(false);
-  const refreshing = useRef(false);
+  const refreshing = useRef(false),
+    followOutput = useRef(true);
   const [detail, setDetail] = useState<ProjectDetail | null>(null),
     [error, setError] = useState(''),
     [network, setNetwork] = useState('');
@@ -176,8 +177,8 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
   }, [detail?.activeId, !!network, refresh]);
   useEffect(() => {
     const el = scroll.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [detail?.runs.length, detail?.runs.at(-1)?.trace.length]);
+    if (el && followOutput.current) el.scrollTop = el.scrollHeight;
+  }, [detail?.runs.length, detail?.runs.at(-1)?.revision]);
   useEffect(() => {
     if (!expanded && !history) return;
     const esc = (e: KeyboardEvent) => {
@@ -189,6 +190,17 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, [expanded, history]);
+  useEffect(() => {
+    const next = detail?.nextScheduledAt;
+    if (!next || detail?.activeId) return;
+    const timer = setTimeout(
+      () => {
+        if (document.visibilityState === 'visible') void refresh();
+      },
+      Math.min(2147483647, Math.max(10000, next - Date.now() + 10500)),
+    );
+    return () => clearTimeout(timer);
+  }, [detail?.nextScheduledAt, detail?.activeId, detail, refresh]);
   const selected = pinned ?? detail?.project.currentId ?? null;
   useEffect(() => {
     let keep = true;
@@ -217,6 +229,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
   };
   async function submit(suggested?: string) {
     if ((!suggested && !draft.trim() && !files.length) || posting || detail?.activeId || !detail) return;
+    followOutput.current = true;
     setPosting(true);
     setError('');
     try {
@@ -303,7 +316,14 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             </button>
           )}
         </div>
-        <div className="conversation" ref={scroll}>
+        <div
+          className="conversation"
+          ref={scroll}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            followOutput.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+          }}
+        >
           {network && (
             <div className="notice" role="alert">
               {network}
@@ -378,7 +398,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                 className="run-trace"
               >
                 <summary>
-                  运行记录 <span>{run.trace.length}</span>
+                  处理进度 <span>{run.trace.length}</span>
                 </summary>
                 <ol>
                   {run.trace.map((step) => (

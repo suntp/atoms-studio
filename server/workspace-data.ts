@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CronExpressionParser } from 'cron-parser';
 import { config, PublicError } from './config.ts';
 import { defaultPreferences, efforts, maxWindow, modelIds, plugins } from '../shared/workbench.ts';
@@ -194,7 +194,7 @@ export class WorkspaceData {
       since = Date.parse(today + 'T00:00:00Z') - 29 * 86400_000;
     const rows = this.db
       .prepare(
-        `SELECT a.run_id AS runId,p.title AS projectTitle,a.attempt_no AS number, r.resolved_model AS model,a.started_at AS startedAt,
+        `SELECT a.run_id AS runId,p.title AS projectTitle,a.attempt_no AS number, r.resolved_model AS model,a.started_at AS startedAt,json_extract(r.profile_json,'$.context') AS contextLimit,
      COALESCE(json_extract(a.usage_json,'$.input'),0) AS input,COALESCE(json_extract(a.usage_json,'$.output'),0) AS output,
      COALESCE(json_extract(a.usage_json,'$.cacheRead'),0) AS cached,COALESCE(json_extract(a.usage_json,'$.cacheWrite'),0) AS cacheWrites,
      a.estimated_usd_micros AS cost,a.reserved_usd_micros AS reserved,a.web_calls AS searches,a.outcome FROM run_attempts a
@@ -277,9 +277,28 @@ export class WorkspaceData {
       .all(owner)
       .map((x) => ({ ...x, enabled: !!x.enabled })) as unknown as Schedule[];
   }
-  schedule(owner: string, v: ScheduleSpec) {
+  schedule(owner: string, v: ScheduleSpec, key?: string) {
     if (!this.db.prepare('SELECT id FROM projects WHERE id=? AND visitor_id=?').get(v.projectId, owner))
       throw new PublicError(404, '找不到项目。');
+    const id = key
+      ? createHash('sha256')
+          .update(JSON.stringify([owner, v.projectId, key]))
+          .digest('hex')
+      : randomUUID();
+    if (key) {
+      const existing = this.schedules(owner).find((s) => s.id === id);
+      if (existing) {
+        if (
+          existing.prompt !== v.prompt.trim() ||
+          existing.model !== v.model ||
+          existing.frequency !== v.frequency ||
+          existing.start !== v.start ||
+          existing.zone !== v.zone
+        )
+          throw new PublicError(409, '这次定时请求的内容已改变。');
+        return id;
+      }
+    }
     if (
       !v.prompt?.trim() ||
       v.prompt.length > 3000 ||
@@ -299,7 +318,6 @@ export class WorkspaceData {
       return fail('无效的时区。');
     }
     if (this.schedules(owner).length >= 12) throw new PublicError(429, '最多可保存 12 个定时任务。');
-    const id = randomUUID();
     this.db
       .prepare(
         'INSERT INTO schedules(id,project_id,prompt,model,frequency,start_at,zone,next_at) VALUES(?,?,?,?,?,?,?,?)',
@@ -309,7 +327,9 @@ export class WorkspaceData {
   }
   changeSchedule(owner: string, id: string, action: 'pause' | 'resume' | 'delete') {
     const s = this.schedules(owner).find((x) => x.id === id);
+    if (!s && action === 'delete') return;
     if (!s) throw new PublicError(404, '找不到定时任务。');
+    if (action === 'resume' && s.enabled) return;
     if (action === 'delete') {
       this.db.prepare('DELETE FROM schedules WHERE id=?').run(id);
       return;

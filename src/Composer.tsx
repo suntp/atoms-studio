@@ -202,7 +202,10 @@ export function Composer({
               className="ctx-button"
               aria-label="会话上下文"
               aria-expanded={tip}
-              onClick={() => setTip(!tip)}
+              onClick={() => setTip(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setTip(false);
+              }}
               onMouseEnter={() => setTip(true)}
               onMouseLeave={() => setTip(false)}
               onFocus={() => setTip(true)}

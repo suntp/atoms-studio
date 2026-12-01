@@ -51,7 +51,13 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
     const channel = new MessageChannel();
     let auditPending = false;
     inspect.current = () => {
-      if (!closed && connected && callbacks.current.inspection) {
+      if (
+        !closed &&
+        connected &&
+        callbacks.current.inspection &&
+        frame.clientWidth > 0 &&
+        frame.clientHeight > 0
+      ) {
         auditPending = true;
         channel.port1.postMessage({ type: 'inspect' });
       }
@@ -138,7 +144,15 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
     };
     frame.srcdoc = frameDocument(data);
     host.replaceChildren(frame);
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    const resize = new ResizeObserver(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => inspect.current(), 250);
+    });
+    resize.observe(frame);
     return () => {
+      resize.disconnect();
+      clearTimeout(resizeTimer);
       closed = true;
       channel.port1.close();
       frame.onload = null;

@@ -54,6 +54,7 @@ export type ProjectDetail = {
   versions: Version[];
   runs: Run[];
   activeId: string | null;
+  nextScheduledAt: number | null;
   context: ContextMeter;
 };
 export type VersionDetail = { version: Version; artifact: Artifact; state: StateSnapshot };

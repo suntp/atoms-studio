@@ -24,7 +24,7 @@ import { config, providerModels, PublicError } from './config.ts';
 import { Store, type Work } from './store.ts';
 import { diagnose } from './validation.ts';
 
-import { instructions } from './prompt.ts';
+import { instructions, searchMode } from './prompt.ts';
 
 function toolText(data: unknown) {
   return [{ type: 'text', text: JSON.stringify(data) }] as TextContent[];
@@ -39,9 +39,22 @@ function readableFailure(reason: unknown) {
   if (/timeout|timed.out|connect|network/i.test(s)) return '模型服务连接超时，请稍后重试。';
   if (/turn_limit|上限/i.test(s)) return '本次已达到生成步数上限。请缩小改动范围后重试。';
   if (/检查|候选|源码|过大|样式/.test(s)) return '候选未能通过检查。请缩小改动范围后重试。';
-  return '本轮未完成可运行版本。可以补充要求再试，已有版本仍然保留。';
+  return '本轮请求未完成。可以补充要求再试，已有对话与版本仍然保留。';
 }
 function extensions(db: Store, events: ProviderEvents, scope?: string) {
+  const progress = defineTool({
+    name: 'reportProgress',
+    description: 'Publish a brief user-facing plan for the next concrete steps of a multi-step task.',
+    parameters: obj({ message: str() }),
+    replay: 'safe',
+    execute: async ({ message }, api) => {
+      const r = db.bound(api.conversationId, scope);
+      const note = message.trim().slice(0, 260);
+      if (!note) throw new Error('Empty progress update');
+      db.trace(r.id, 'plan-' + api.callId, note);
+      return { output: toolText({ published: true }) };
+    },
+  });
   const readVersion = defineTool({
     name: 'readVersion',
     description: 'Read the authorized baseline. Set part to all, html, css or js.',
@@ -100,7 +113,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
   });
   return defineExtension({
     name: 'atoms-app-builder',
-    tools: [readVersion, checkApp, commitApp],
+    tools: [progress, readVersion, checkApp, commitApp],
     hooks: [
       hook(GenerationTask, {
         beforeRequest: ({ messages }, api) => {
@@ -131,15 +144,14 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
           const r = db.bound(api.conversationId, scope);
           const original = payload as Record<string, unknown>;
           const profile = db.policy(r),
-            web = profile.installed.includes('search');
-          const explicit =
-            web && /联网|网上查|搜索|检索|查一下最新|search the web|web search/i.test(r.prompt);
-          const previous = db.savedLive(r.id);
+            mode = searchMode(r.prompt, profile.installed.includes('search')),
+            web = mode !== 'disabled';
+          const explicit = mode === 'required' && !db.searched(r.id);
           const body = {
             ...original,
             store: false,
             parallel_tool_calls: false,
-            tool_choice: explicit && !previous.sources.length ? { type: 'web_search' } : 'auto',
+            tool_choice: explicit ? { type: 'web_search' } : 'auto',
             tools: [
               ...(Array.isArray(original.tools) ? original.tools : []),
               ...(web ? [{ type: 'web_search' }] : []),

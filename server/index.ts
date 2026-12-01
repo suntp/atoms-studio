@@ -96,7 +96,11 @@ app.post('/api/schedules', (req, res) => {
   const owner = visitor(req, res);
   if (!req.body || typeof req.body.projectId !== 'string' || typeof req.body.prompt !== 'string')
     throw new PublicError(400, '请填写任务和所属项目。');
-  db.workspace.schedule(owner, req.body);
+  db.workspace.schedule(
+    owner,
+    req.body,
+    req.body.requestId ? textField(req.body.requestId, 90, '请求标识') : undefined,
+  );
   res.status(201).json(db.workspace.schedules(owner));
 });
 app.put('/api/schedules/:id', (req, res) => {

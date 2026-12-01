@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { searchMode } from '../server/prompt.ts';
+import { ProviderEvents } from '../server/provider-events.ts';
 import { Store } from '../server/store.ts';
 import { runTerminal } from '../server/terminal.ts';
 import { startScheduler } from '../server/scheduler.ts';
@@ -97,4 +99,24 @@ test('a due occurrence is admitted once, survives a busy project and meters cach
     zone: 'America/New_York',
   };
   assert.equal(new Date(nextOccurrence(daily, daily.start)!).toISOString(), '2026-03-08T13:00:00.000Z');
+});
+test('only published reasoning summaries reach the client and offline instructions suppress search', (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, '摘要'),
+    id = db.admit(owner, p.id, request),
+    events = new ProviderEvents(db);
+  events.begin(id);
+  events.accept(id, { type: 'response.reasoning_text.delta', delta: 'private sentinel' });
+  events.accept(id, {
+    type: 'response.output_item.done',
+    item: { type: 'reasoning', summary: [{ type: 'summary_text', text: '正在比对公开来源。' }] },
+  });
+  events.flush(id);
+  events.release(id);
+  assert.equal(db.run(owner, id).reasoningSummary, '正在比对公开来源。');
+  assert.equal(searchMode('不要联网搜索，仅根据附件回答', true), 'disabled');
+  assert.equal(searchMode('请联网搜索官方文档', true), 'required');
+  assert.equal(searchMode('请联网搜索官方文档', false), 'disabled');
 });

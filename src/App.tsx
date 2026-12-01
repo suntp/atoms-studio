@@ -94,6 +94,7 @@ export default function App() {
     };
     const status = () => setConnection(connectionState());
     window.addEventListener('popstate', back);
+    window.addEventListener('hashchange', back);
     window.addEventListener('online', restored);
     window.addEventListener('focus', restored);
     document.addEventListener('visibilitychange', restored);
@@ -101,6 +102,7 @@ export default function App() {
     return () => {
       clearTimeout(retryBoot.current);
       window.removeEventListener('popstate', back);
+      window.removeEventListener('hashchange', back);
       window.removeEventListener('online', restored);
       window.removeEventListener('focus', restored);
       document.removeEventListener('visibilitychange', restored);

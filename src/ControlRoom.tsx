@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CalendarClock,
@@ -7,7 +7,6 @@ import {
   Globe,
   Image,
   MessageCircle,
-  Play,
   Puzzle,
   Settings2,
   Terminal,
@@ -19,7 +18,6 @@ import {
   maxWindow,
   modelIds,
   plugins,
-  tokenLabel,
   type Preferences,
   type Schedule,
   type ScheduleSpec,
@@ -73,6 +71,7 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
     [frequency, setFrequency] = useState<ScheduleSpec['frequency']>('once'),
     [model, setModel] = useState<ScheduleSpec['model']>('default'),
     [start, setStart] = useState(() => dateInput(Date.now() + 3600000));
+  const scheduleKey = useRef<{ signature: string; id: string } | null>(null);
   const [day, setDay] = useState('');
   useEffect(() => {
     setDraft(prefs);
@@ -113,6 +112,30 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
       setPending(false);
     }
   }
+  useEffect(() => {
+    if (page !== 'schedules') return;
+    let keep = true;
+    const refresh = () => {
+      if (document.visibilityState === 'visible')
+        void api<Schedule[]>('/schedules')
+          .then((rows) => {
+            if (keep) setSchedules(rows);
+          })
+          .catch((e) => {
+            if (keep) setMessage(errorText(e));
+          });
+    };
+    const next = Math.min(...schedules.filter((s) => s.enabled && s.nextAt).map((s) => s.nextAt!)),
+      timer = Number.isFinite(next)
+        ? setTimeout(refresh, Math.min(2147483647, Math.max(10000, next - Date.now() + 10500)))
+        : undefined;
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      keep = false;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [page, schedules]);
   const policy = (id: (typeof modelIds)[number], patch: Partial<Preferences['models'][typeof id]>) =>
     setDraft((d) => ({ ...d, models: { ...d.models, [id]: { ...d.models[id], ...patch } } }));
   return (
@@ -335,6 +358,7 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
                       <th>项目 / 请求</th>
                       <th>模型</th>
                       <th>输入 / 输出 tokens</th>
+                      <th>窗口合计 / 设置上限</th>
                       <th>缓存读取 / 命中率</th>
                       <th>估算费用</th>
                     </tr>
@@ -352,6 +376,10 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
                           <td>
                             {(r.input + r.cached + r.cacheWrites).toLocaleString()} /{' '}
                             {r.output.toLocaleString()}
+                          </td>
+                          <td>
+                            {(r.input + r.cached + r.cacheWrites + r.output).toLocaleString()} /{' '}
+                            {r.contextLimit?.toLocaleString() ?? '—'}
                           </td>
                           <td>
                             {r.cached.toLocaleString()} /{' '}
@@ -376,15 +404,19 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
       {page === 'schedules' && (
         <>
           <p>
-            到期任务写入指定会话，使用同一套模型预算。在线时每 10
-            秒检查一次。云端休眠时由外部时钟唤醒，错过的周期合并执行一次。
+            到期任务写入指定会话，使用同一套模型预算。在线时每 10 秒检查一次。云端休眠时按约 15
+            分钟的外部时钟唤醒，排队可能延迟。错过的周期合并执行一次。
           </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void act(async () => {
+                const signature = JSON.stringify([target, prompt, frequency, model, start]);
+                if (scheduleKey.current?.signature !== signature)
+                  scheduleKey.current = { signature, id: crypto.randomUUID() };
                 setSchedules(
                   await api<Schedule[]>('/schedules', 'POST', {
+                    requestId: scheduleKey.current.id,
                     projectId: target,
                     prompt,
                     frequency,
@@ -393,6 +425,7 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
                     zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                   }),
                 );
+                scheduleKey.current = null;
                 setPrompt('');
               }, '定时任务已创建。');
             }}
