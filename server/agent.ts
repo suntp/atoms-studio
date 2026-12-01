@@ -37,6 +37,8 @@ function readableFailure(reason: unknown) {
     return '当前模型的项目凭证或权限不可用，请检查服务端配置。';
   if (/429|rate.limit/i.test(s)) return '模型服务暂时限流，请稍后重试。';
   if (/timeout|timed.out|connect|network/i.test(s)) return '模型服务连接超时，请稍后重试。';
+  if (/response incomplete: max_messages/i.test(s))
+    return '模型达到单次响应的消息上限，未能给出完整答复。可缩短问题后再试。';
   if (/turn_limit|上限/i.test(s)) return '本次已达到生成步数上限。请缩小改动范围后重试。';
   if (/检查|候选|源码|过大|样式/.test(s)) return '候选未能通过检查。请缩小改动范围后重试。';
   return '本轮请求未完成。可以补充要求再试，已有对话与版本仍然保留。';
@@ -189,6 +191,10 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
             message.stopReason === 'error' || message.stopReason === 'aborted',
             message.responseId,
             searches,
+            message.errorMessage === 'Response incomplete: max_messages' &&
+              message.content.every(
+                (part) => part.type === 'thinking' || (part.type === 'text' && !part.text.trim()),
+              ),
           );
         },
         onYield: (message, api) => {
@@ -287,7 +293,15 @@ export async function createWorker(db: Store) {
           ? await harness.submission(r.submissionId as Parameters<typeof harness.submission>[0], ctx)
           : undefined) ?? (await conversation.submit({ type: 'input', content, requestId: r.id }, ctx));
       db.submission(r.id, submission.id);
-      const finished = await submission.wait(ctx);
+      let finished = await submission.wait(ctx);
+      if (!closing && finished.status === 'unanswered' && db.hasRetryableFirstAttempt(r.id)) {
+        // Pi reattaches to this same submission when a worker resumes after a restart.
+        const retry = await conversation.submit(
+          { type: 'input', content, requestId: r.id + ':empty-retry' },
+          ctx,
+        );
+        finished = await retry.wait(ctx);
+      }
       if (!closing)
         db.drain(
           r.id,

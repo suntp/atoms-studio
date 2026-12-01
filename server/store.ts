@@ -416,6 +416,7 @@ export class Store {
         throw new PublicError(409, '该次运行已结束。');
       const n = this.count('SELECT COUNT(*) n FROM run_attempts WHERE run_id=?', r.id);
       if (n >= config.maxCalls) throw new PublicError(429, '已达到本轮模型调用上限。');
+      const retry = n === 1 && this.hasRetryableFirstAttempt(r.id);
       const profile = this.policy(r);
       const output = Math.min(config.maxOutput, Math.max(2048, Math.floor(profile.context / 4)));
       if (inputTokens + output > profile.context)
@@ -451,7 +452,7 @@ export class Store {
         `INSERT INTO run_attempts(run_id,attempt_no,purpose,outcome,reserved_usd_micros,started_at,input_estimate,overhead) VALUES(?,?,?,'started',?,?,?,?)`,
         r.id,
         n + 1,
-        r.invalid ? 'repair' : n ? 'continue' : 'generate',
+        retry ? 'retry' : r.invalid ? 'repair' : n ? 'continue' : 'generate',
         reserved,
         now(),
         inputTokens,
@@ -460,7 +461,7 @@ export class Store {
       this.trace(
         r.id,
         'model-' + (n + 1),
-        r.invalid ? '根据诊断修订候选' : n ? '处理工具结果' : '模型正在处理请求',
+        retry ? '上次模型响应未返回正文，正在重试一次' : r.invalid ? '根据诊断修订候选' : n ? '处理工具结果' : '模型正在处理请求',
         r.invalid ? 'repairing' : 'generating',
       );
     });
@@ -472,6 +473,7 @@ export class Store {
     error: boolean,
     responseId?: string,
     searches = 0,
+    emptyMessageLimit = false,
   ) {
     const base = prices(r.model),
       input = usage.input + usage.cacheRead + usage.cacheWrite;
@@ -485,7 +487,11 @@ export class Store {
     );
     if (!Number.isFinite(cost)) return;
     this.exec(
-      `UPDATE run_attempts SET outcome=?,actual_model=?,provider_response_id=?,usage_json=?,estimated_usd_micros=?,ended_at=?,web_calls=? WHERE run_id=? AND attempt_no=(SELECT MAX(attempt_no) FROM run_attempts WHERE run_id=?) AND outcome='started'`,
+      `UPDATE run_attempts SET outcome=?,actual_model=?,provider_response_id=?,usage_json=?,estimated_usd_micros=?,ended_at=?,web_calls=?,
+       diagnostics_json=CASE WHEN attempt_no=1 AND ? AND NOT EXISTS (
+         SELECT 1 FROM runs WHERE id=run_attempts.run_id AND COALESCE(live_text,'')<>''
+       ) THEN '["empty_max_messages"]' ELSE diagnostics_json END
+       WHERE run_id=? AND attempt_no=(SELECT MAX(attempt_no) FROM run_attempts WHERE run_id=?) AND outcome='started'`,
       error ? 'error' : 'ok',
       model,
       responseId ?? null,
@@ -493,8 +499,15 @@ export class Store {
       error && cost === 0 ? null : Math.max(0, cost),
       now(),
       searches,
+      Number(error && emptyMessageLimit && searches === 0),
       r.id,
       r.id,
+    );
+  }
+  hasRetryableFirstAttempt(id: string) {
+    return !!this.one(
+      `SELECT 1 FROM run_attempts WHERE run_id=? AND attempt_no=1 AND diagnostics_json='["empty_max_messages"]'`,
+      id,
     );
   }
   rejected(r: Work, callId: string, why: string[]) {

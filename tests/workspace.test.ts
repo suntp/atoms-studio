@@ -108,6 +108,9 @@ test('only published reasoning summaries reach the client and offline instructio
     id = db.admit(owner, p.id, request),
     events = new ProviderEvents(db);
   events.begin(id);
+  for (const key of ['one', 'two']) {
+    events.accept(id, { type: 'response.output_item.added', item: { type: 'reasoning', id: key } });
+  }
   events.accept(id, { type: 'response.reasoning_text.delta', delta: 'private sentinel' });
   events.accept(id, {
     type: 'response.output_item.done',
@@ -116,7 +119,34 @@ test('only published reasoning summaries reach the client and offline instructio
   events.flush(id);
   events.release(id);
   assert.equal(db.run(owner, id).reasoningSummary, '正在比对公开来源。');
+  assert.equal(db.run(owner, id).trace.filter((entry) => entry.label === '模型正在分析当前输入').length, 1);
   assert.equal(searchMode('不要联网搜索，仅根据附件回答', true), 'disabled');
+  assert.equal(searchMode('只回复一句话。不要制作网页或联网。', true), 'disabled');
+  assert.equal(searchMode('不要制作网页，请联网搜索官方文档。', true), 'required');
   assert.equal(searchMode('请联网搜索官方文档', true), 'required');
   assert.equal(searchMode('请联网搜索官方文档', false), 'disabled');
+});
+test('only an empty first provider failure before a search can authorize a retry', (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  const owner = db.visitor(undefined).id;
+  const usage = { input: 15, output: 4, cacheRead: 0, cacheWrite: 0 };
+  for (const [visible, searches, eligible] of [
+    ['', 0, true], ['部分回复', 0, false], ['', 1, false],
+  ] as const) {
+    const project = db.createProject(owner, '测试响应');
+    const id = db.admit(owner, project.id, request);
+    const run = db.pending().find((r) => r.id === id)!;
+    db.reserve(run, 15);
+    db.live(id, visible, '', []);
+    db.settleAttempt(run, run.model, usage, true, undefined, searches, true);
+    assert.equal(db.hasRetryableFirstAttempt(id), eligible);
+    if (eligible) {
+      db.reserve(run, 15);
+      db.settleAttempt(run, run.model, usage, false);
+      assert.ok(db.run(owner, id).trace.some((step) => step.label.includes('重试一次')));
+      assert.equal(db.workspace.usage(owner).requests.filter((r) => r.runId === id).length, 2);
+    }
+    db.drain(id);
+  }
 });

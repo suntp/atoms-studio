@@ -19,6 +19,10 @@ Atoms Studio 是一个免注册的 AI 工作台。访客可以直接提问、联
 
 午餐计票是本作品自选的操作示例。首页另提供书架、旅行记账两条可编辑需求，访客也可以完全自行描述应用。
 
+要试用联网和用量统计，可以发送「联网查 OpenAI 如何统计缓存输入，列出官方来源」。回答中的链接可以直接打开。用量页能展开每次模型请求的输入、输出、缓存读取和估算费用。两款模型初始均为 400,000 tokens、high，可在设置中分别修改。[模型设置](https://preview-a6f008578c69d3da.up.railway.app/#settings) · [额度与用量](https://preview-a6f008578c69d3da.up.railway.app/#usage)
+
+在插件市场可以查看当前启用的工具。在定时任务页选择一个已有会话、提示词和触发时间，任务完成后可回到该会话阅读结果。[插件市场](https://preview-a6f008578c69d3da.up.railway.app/#plugins) · [定时任务](https://preview-a6f008578c69d3da.up.railway.app/#schedules)
+
 ## 实现与取舍
 
 | 决策 | 实现与理由 |

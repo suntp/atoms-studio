@@ -29,6 +29,7 @@ type Wire = {
 };
 type Snapshot = {
   text: string;
+  analysisShown: boolean;
   summary: string;
   summaryAtStart: number;
   sources: LinkSource[];
@@ -90,6 +91,7 @@ export class ProviderEvents {
       const saved = this.db.savedLive(id);
       s = {
         text: '',
+        analysisShown: false,
         summary: saved.summary,
         summaryAtStart: saved.summary.length,
         sources: saved.sources,
@@ -161,9 +163,13 @@ export class ProviderEvents {
     } else if (e.type === 'response.reasoning_summary_text.delta')
       s.summary = (s.summary + (e.delta ?? '')).slice(0, 18000);
     else if (e.type === 'response.output_text.annotation.added' && e.annotation) add(e.annotation);
-    else if (e.type === 'response.output_item.added' && e.item?.type === 'reasoning')
-      this.db.trace(id, 'analyze-' + e.item.id, '模型正在分析当前输入');
-    else if (e.type === 'response.output_item.added' && e.item?.type === 'web_search_call') {
+    else if (e.type === 'response.output_item.added' && e.item?.type === 'reasoning') {
+      if (!s.analysisShown) {
+        s.analysisShown = true;
+        this.db.trace(id, 'analyze', '模型正在分析当前输入');
+      }
+      return;
+    } else if (e.type === 'response.output_item.added' && e.item?.type === 'web_search_call') {
       this.db.trace(id, 'search-' + (e.item.id ?? ''), '正在联网检索资料');
       item(e.item);
     } else if (e.type === 'response.output_item.added' && e.item?.type === 'function_call') {

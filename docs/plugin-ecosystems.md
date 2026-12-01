@@ -14,7 +14,7 @@
 
 ## 实时信息与用量
 
-公开的推理摘要只采集 Responses 的 `reasoning_summary_text.delta`。回复文本、搜索来源及实际工具事件通过 SSE 发布，重新连接能读取同一任务的最新快照。应用余额显示访客与全站当日预算中较小的可用值，每个模型另显示供应商最近返回的 token 和请求速率配额。供应商组织账户余额须使用相应权限在计费后台查看。[推理摘要](https://developers.openai.com/api/docs/guides/reasoning) · [速率配额](https://developers.openai.com/api/docs/guides/rate-limits) · [组织 Costs API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)
+模型通过 Responses 发布推理摘要时，工作台会显示收到的摘要增量。若模型只在推理项完成时返回公开摘要，工作台会补上这段内容。回复正文、搜索来源及实际工具事件也通过 SSE 发布，重新连接能读取同一任务的最新快照。应用余额显示访客与全站当日预算中较小的可用值，每个模型另显示供应商最近返回的 token 和请求速率配额。供应商组织账户余额可在组织计费后台查看。[推理摘要](https://developers.openai.com/api/docs/guides/reasoning) · [速率配额](https://developers.openai.com/api/docs/guides/rate-limits) · [组织 Costs API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)
 
 模型默认使用 400,000 tokens 的会话窗口和 high 思考强度。窗口包括预留输出，输入先做 token 估算，完成后记录供应商返回的输入、输出及缓存命中。每轮可多次调用模型，用量页可以分别查看每个调用。联网问答使用 Responses 提供的 Web Search，费用估算含实际搜索次数。[Sol 规格](https://developers.openai.com/api/docs/models/gpt-6.2-sol) · [Astra 规格](https://developers.openai.com/api/docs/models/gpt-6.2-astra) · [联网搜索](https://developers.openai.com/api/docs/guides/tools-web-search) · [计价](https://developers.openai.com/api/docs/pricing)
 
