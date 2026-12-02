@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { Revisions } from './revisions.ts';
 import { ReportEditions } from './report-editions.ts';
 import { SkillLibrary } from './skills.ts';
+import { TaskHistory } from './task-history.ts';
 import { RunGuidance } from './guidance.ts';
 import { MobileAccess } from './mobile.ts';
 import { WorkspaceData, uploadsOf } from './workspace-data.ts';
@@ -30,7 +31,7 @@ import type {
 } from '../shared/workbench.ts';
 import { defaultPreferences } from '../shared/workbench.ts';
 import { config, prices, PublicError, resolveModel } from './config.ts';
-import { sourceOf, versionSource, withVisualEdits } from './source-project.ts';
+import { mergeSourceFiles, sourceOf, versionSource, withVisualEdits } from './source-project.ts';
 import { validEdits } from '../shared/visual.ts';
 import { artifactHash, stateJson } from './validation.ts';
 import type {
@@ -41,6 +42,7 @@ import type {
   Project,
   ProjectDetail,
   Run,
+  SourceFile,
   StateSnapshot,
   Trace,
   Version,
@@ -86,14 +88,16 @@ export type Work = {
   conversationId: number | null;
   submissionId: number | null;
   status: Run['status'];
+  startedAt: number | null;
   invalid: number;
   profile: string | null;
   manual: number;
-  scope: 'legacy' | 'project';
+  scope: 'legacy' | 'project' | 'task';
   deliveryJson: string | null;
 };
 const workCols = `r.id,r.project_id AS projectId,r.base_version_id AS baseId,r.resolved_model AS model,
- r.user_prompt AS prompt,CASE WHEN r.runtime_scope='project' THEN (SELECT conversation_id FROM isolated_runtimes WHERE project_id=p.id) ELSE p.agent_conversation_id END AS conversationId,r.runtime_scope AS scope,r.manual,r.delivery_json AS deliveryJson,r.agent_submission_id AS submissionId,r.status,json_array_length(r.rejected_calls) AS invalid,r.profile_json AS profile`;
+ r.user_prompt AS prompt,CASE r.runtime_scope WHEN 'task' THEN r.task_conversation_id WHEN 'project' THEN (SELECT conversation_id FROM isolated_runtimes WHERE project_id=p.id) ELSE p.agent_conversation_id END AS conversationId,r.runtime_scope AS scope,r.manual,r.delivery_json AS deliveryJson,CASE WHEN r.runtime_scope='task' THEN r.task_submission_id ELSE r.agent_submission_id END AS submissionId,r.status,r.started_at AS startedAt,json_array_length(r.rejected_calls) AS invalid,r.profile_json AS profile`;
+export type AgentScope = string | { runId: string };
 type Input = {
   requestId: string;
   baseId: string | null;
@@ -116,6 +120,7 @@ export class Store {
   readonly editions: ReportEditions;
   readonly guidance: RunGuidance;
   readonly skills: SkillLibrary;
+  readonly history: TaskHistory;
   private readonly cacheRates = new Map<string, number | null>();
   private readonly meterCache = new Map<
     string,
@@ -131,6 +136,7 @@ export class Store {
     this.editions = new ReportEditions(this.db);
     this.guidance = new RunGuidance(this.db);
     this.skills = new SkillLibrary(this.db);
+    this.history = new TaskHistory(this.db);
     this.events.setMaxListeners(0);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
     if (!this.one<{ user_version: number }>('PRAGMA user_version')?.user_version) {
@@ -184,6 +190,11 @@ export class Store {
         this.workspace.market.refreshImportedMetadata();
         this.skills.migrateInvocationFlags();
         this.db.exec('PRAGMA user_version=9');
+      });
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 9)
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v10.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=10');
       });
   }
   close() {
@@ -502,13 +513,27 @@ export class Store {
           throw new PublicError(409, '这次请求的内容已改变，请重新提交。');
         return old.id;
       }
+      if (!uploads.length && input.outputMode !== 'page') {
+        const snapshot = this.history.lookup(projectId, input.prompt);
+        if (snapshot)
+          return this.statusReply(
+            projectId,
+            input.requestId,
+            input.baseId,
+            input.choice,
+            input.model,
+            input.prompt,
+            snapshot,
+            input.outputMode,
+          );
+      }
       this.checkBudget(visitor, null);
       const occupied = !!this.one('SELECT 1 FROM runs WHERE project_id=? AND drained=0', projectId);
       if (p.currentId !== input.baseId && !(input.enqueue && (occupied || input.followLatest)))
         throw new PublicError(409, '项目已有更新，请先刷新。');
       if (occupied && !input.enqueue) throw new PublicError(409, '项目正在生成，请稍候。');
-      if (this.count('SELECT COUNT(*) n FROM runs WHERE drained=0') >= 10)
-        throw new PublicError(429, '工作台排队中，请稍后重试。');
+      if (this.count('SELECT COUNT(*) n FROM runs WHERE drained=0') >= Math.max(64, config.maxActive * 4))
+        throw new PublicError(429, '工作台等候任务已满，请稍后重试。');
       const id = randomUUID(),
         at = now();
       const prefs = this.workspace.preferences(visitor),
@@ -539,7 +564,7 @@ export class Store {
       );
       if (prefs.skills?.length) this.skills.freeze(visitor, id);
       this.exec(
-        "UPDATE runs SET kind='chat',runtime_scope='project',uploads_ready=?,profile_json=?,uploads_json=?,delivery_json=? WHERE id=?",
+        "UPDATE runs SET kind='chat',runtime_scope='task',uploads_ready=?,profile_json=?,uploads_json=?,delivery_json=? WHERE id=?",
         Number(!occupied),
         JSON.stringify(profile),
         encoded,
@@ -549,6 +574,40 @@ export class Store {
       this.exec('UPDATE projects SET updated_at=?,model_choice=? WHERE id=?', at, input.choice, projectId);
       return id;
     });
+  }
+  statusReply(
+    project: string,
+    key: string,
+    base: string | null,
+    choice: ModelChoice,
+    model: ModelId,
+    prompt: string,
+    answer: string,
+    mode?: unknown,
+  ) {
+    const id = randomUUID(),
+      at = now();
+    this.exec(
+      `INSERT INTO runs(id,project_id,client_request_id,base_version_id,submitted_base,user_prompt,requested_choice,resolved_model,status,drained,kind,assistant_summary,trace_json,created_at,started_at,first_response_at,finished_at,delivery_json)
+      VALUES(?,?,?,?,?,?,?,?,'succeeded',1,'chat',?,?,?,?,?,?,?)`,
+      id,
+      project,
+      key,
+      base,
+      base,
+      prompt,
+      choice,
+      model,
+      answer,
+      JSON.stringify([{ key: 'status-snapshot', label: '已读取本项目任务记录', at }]),
+      at,
+      at,
+      at,
+      at,
+      JSON.stringify({ kind: 'reply', mode: mode ?? 'auto', questions: [] }),
+    );
+    this.exec('UPDATE projects SET updated_at=? WHERE id=?', at, project);
+    return id;
   }
   checkUploadSpace(project: string, extra: number) {
     if (
@@ -569,7 +628,28 @@ export class Store {
        ) ORDER BY r.created_at,r.rowid`,
     );
   }
-  bound(conversationId: number, scope?: string): Work {
+  activeWork(id: string): Work {
+    const r = this.one<Work>(
+      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=? AND r.drained=0 AND r.waiting=0`,
+      id,
+    );
+    if (!r) throw new PublicError(409, '这项任务已结束或在队列中。');
+    return r;
+  }
+  taskConversation(runId: string, id: number) {
+    this.exec(
+      "UPDATE runs SET task_conversation_id=? WHERE id=? AND runtime_scope='task' AND task_conversation_id IS NULL",
+      id,
+      runId,
+    );
+  }
+  bound(conversationId: number, scope?: AgentScope): Work {
+    if (typeof scope === 'object') {
+      const work = this.activeWork(scope.runId);
+      if (work.scope !== 'task' || work.conversationId !== conversationId)
+        throw new Error('Task conversation mismatch');
+      return work;
+    }
     const r = this.one<Work>(
       `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.drained=0 AND r.waiting=0 AND ${scope ? "r.runtime_scope='project' AND p.id=? AND EXISTS(SELECT 1 FROM isolated_runtimes WHERE project_id=p.id AND conversation_id=?)" : "r.runtime_scope='legacy' AND p.agent_conversation_id=?"}`,
       ...(scope ? [scope, conversationId] : [conversationId]),
@@ -612,7 +692,12 @@ export class Store {
   submission(id: string, sub: number) {
     // Every verifier has its own Pi database; its local ID can match another run in this project.
     if (this.exec('UPDATE revision_tasks SET submission_id=? WHERE verify_id=?', sub, id).changes) return;
-    this.exec('UPDATE runs SET agent_submission_id=? WHERE id=?', sub, id);
+    this.exec(
+      "UPDATE runs SET task_submission_id=CASE WHEN runtime_scope='task' THEN ? ELSE task_submission_id END, agent_submission_id=CASE WHEN runtime_scope='task' THEN agent_submission_id ELSE ? END WHERE id=?",
+      sub,
+      sub,
+      id,
+    );
   }
   trace(id: string, key: string, label: string, status?: Run['status']) {
     const row = this.one<{ json: string; status: string }>(
@@ -682,6 +767,30 @@ export class Store {
       "SELECT 1 FROM runs,json_each(runs.trace_json) t WHERE runs.id=? AND json_extract(t.value,'$.key')=?",
       id,
       key,
+    );
+  }
+  sourceDraft(id: string): SourceFile[] {
+    const row = this.one<{ files: string }>(
+      'SELECT files_json AS files FROM run_source_drafts WHERE run_id=?',
+      id,
+    );
+    return row ? JSON.parse(row.files) : [];
+  }
+  writeSourceDraft(r: Work, files: SourceFile[]) {
+    this.guidance.requireCurrent(r.id);
+    if (!files.length) throw new PublicError(400, '请提交至少一个完整文件。');
+    const draft = mergeSourceFiles(this.sourceDraft(r.id), files);
+    this.exec(
+      'INSERT INTO run_source_drafts VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET files_json=excluded.files_json',
+      r.id,
+      JSON.stringify(draft),
+    );
+    return draft.map((f) => f.path);
+  }
+  buildCutoffs(id: string) {
+    return this.count(
+      "SELECT COUNT(*) n FROM run_attempts WHERE run_id=? AND json_extract(diagnostics_json,'$[0]')='output_limit' AND attempt_no>COALESCE((SELECT MAX(ok.attempt_no) FROM run_attempts ok WHERE ok.run_id=run_attempts.run_id AND ok.outcome='ok'),0)",
+      id,
     );
   }
   hasCandidate(id: string) {
@@ -791,6 +900,7 @@ export class Store {
     responseId?: string,
     searches = 0,
     emptyMessageLimit = false,
+    truncated = false,
   ) {
     this.cacheRates.delete(r.projectId);
     const base = prices(r.model),
@@ -806,17 +916,18 @@ export class Store {
     if (!Number.isFinite(cost)) return;
     this.exec(
       `UPDATE run_attempts SET outcome=?,actual_model=?,provider_response_id=?,usage_json=?,estimated_usd_micros=?,ended_at=?,web_calls=?,
-       diagnostics_json=CASE WHEN ? AND NOT EXISTS (SELECT 1 FROM run_attempts prior WHERE prior.run_id=run_attempts.run_id AND prior.attempt_no<run_attempts.attempt_no AND (prior.purpose<>'route' OR prior.outcome<>'ok')) AND NOT EXISTS (
+       diagnostics_json=CASE WHEN ? THEN '["output_limit"]' WHEN ? AND NOT EXISTS (SELECT 1 FROM run_attempts prior WHERE prior.run_id=run_attempts.run_id AND prior.attempt_no<run_attempts.attempt_no AND (prior.purpose<>'route' OR prior.outcome<>'ok')) AND NOT EXISTS (
          SELECT 1 FROM runs WHERE id=run_attempts.run_id AND COALESCE(live_text,'')<>''
        ) THEN '["empty_max_messages"]' ELSE diagnostics_json END
        WHERE run_id=? AND attempt_no=(SELECT MAX(attempt_no) FROM run_attempts WHERE run_id=?) AND outcome='started'`,
-      error ? 'error' : 'ok',
+      truncated ? 'incomplete' : error ? 'error' : 'ok',
       model,
       responseId ?? null,
       JSON.stringify(usage),
       error && cost === 0 ? null : Math.max(0, cost),
       now(),
       searches,
+      Number(truncated),
       Number(error && emptyMessageLimit && searches === 0),
       r.id,
       r.id,
@@ -929,7 +1040,14 @@ export class Store {
       const row = this.one<{ status: string }>('SELECT status FROM runs WHERE id=?', id);
       if (!row) return;
       if (row.status !== 'succeeded' && row.status !== 'failed') {
-        const message = reason ?? '模型结束了本轮，但没有返回完整回复或应用。请缩小范围后重试。';
+        const diagnostics = this.one<{ label: string }>(
+          "SELECT json_extract(t.value,'$.label') AS label FROM runs,json_each(trace_json) t WHERE runs.id=? AND (json_extract(t.value,'$.key') LIKE 'invalid-%' OR json_extract(t.value,'$.key') LIKE 'cutoff-%') ORDER BY t.key DESC LIMIT 1",
+          id,
+        );
+        const message =
+          diagnostics?.label && !reason
+            ? '本轮未能交付。' + diagnostics.label
+            : (reason ?? '模型结束了本轮，但没有返回完整回复或应用。');
         this.revisions.conclude(id, 'inconclusive', message);
         this.trace(id, 'failed', message);
         this.exec(
@@ -954,6 +1072,7 @@ export class Store {
         }
       }
       this.exec('DELETE FROM run_candidates WHERE run_id=?', id);
+      this.exec('DELETE FROM run_source_drafts WHERE run_id=?', id);
       this.events.emit(id);
     });
   }
@@ -1000,22 +1119,31 @@ export class Store {
   originalUploads(id: string): Upload[] {
     return JSON.parse(this.one<{ v: string }>('SELECT uploads_json AS v FROM runs WHERE id=?', id)!.v);
   }
-  private recentMessages(project: string, exclude: string) {
-    return this.db
-      .prepare(
-        "SELECT user_prompt || COALESCE((SELECT char(10)||group_concat(g.prompt,char(10) ORDER BY g.id) FROM run_guidance g WHERE g.run_id=runs.id),'') AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND manual=0 AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
-      )
-      .iterate(project, exclude) as Iterable<{ user: string; assistant: string }>;
+  private *retainedHistory(project: string, exclude: string, limit: number) {
+    let remaining = limit;
+    for (let row of this.history.recent(project, exclude)) {
+      if (remaining <= 0) break;
+      let tokens = countText(JSON.stringify(row));
+      if (tokens > remaining) {
+        // Keep the request and both ends of a large reply, leaving room for earlier turns.
+        const excerpt = (value: string, n: number) =>
+          value.length <= n
+            ? value
+            : value.slice(0, Math.ceil(n * 0.65)) + '…〔历史节选〕…' + value.slice(-Math.floor(n * 0.35));
+        const original = row;
+        for (let size = 600; size >= 36; size = Math.floor(size / 2)) {
+          row = { user: excerpt(original.user, size), assistant: excerpt(original.assistant, size) };
+          tokens = countText(JSON.stringify(row));
+          if (tokens <= Math.max(48, remaining / 2)) break;
+        }
+        if (tokens > remaining) continue;
+      }
+      remaining -= tokens;
+      yield { row, tokens };
+    }
   }
   memory(project: string, exclude: string, limit: number) {
-    const result: { user: string; assistant: string }[] = [];
-    let used = 0;
-    for (const row of this.recentMessages(project, exclude)) {
-      used += countText(JSON.stringify(row));
-      if (used > limit) break;
-      result.unshift(row);
-    }
-    return result;
+    return Array.from(this.retainedHistory(project, exclude, limit), (item) => item.row).reverse();
   }
   private envelopeBase(project: string, baseId: string | null) {
     const base = baseId
@@ -1051,23 +1179,17 @@ export class Store {
   }
   private nextProjectContext(project: string, window: number): Omit<NextContext, 'setup'> {
     const head = this.one<{ base: string | null; completed: string | null }>(
-      "SELECT current_version_id AS base,(SELECT id FROM runs WHERE project_id=p.id AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 1) AS completed FROM projects p WHERE p.id=?",
+      "SELECT current_version_id AS base,(SELECT id FROM runs WHERE project_id=p.id AND status IN ('succeeded','failed','interrupted') ORDER BY created_at DESC,rowid DESC LIMIT 1) AS completed FROM projects p WHERE p.id=?",
       project,
     );
     const base = head?.base ?? null,
       key = JSON.stringify([base, head?.completed]);
     const cached = this.meterCache.get(project);
-    if (cached?.key === key && cached.window >= window) return cached.plan;
+    if (cached?.key === key && cached.window === window) return cached.plan;
     const size = countText(JSON.stringify(envelopeBody(this.envelopeBase(project, base), '', [])));
     const recentTurns: number[] = [];
     const budget = historyBudget(window, size, 0);
-    let retained = 0;
-    for (const row of this.recentMessages(project, '')) {
-      const n = countText(JSON.stringify(row));
-      retained += n;
-      if (retained > budget) break;
-      recentTurns.push(n);
-    }
+    for (const item of this.retainedHistory(project, '', budget)) recentTurns.push(item.tokens);
     const plan = { project: Math.max(0, size - emptyBodyTokens), emptyBodyTokens: size, recentTurns };
     if (this.meterCache.size >= 128) this.meterCache.delete(this.meterCache.keys().next().value!);
     this.meterCache.set(project, { key, window, plan });

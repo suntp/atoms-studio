@@ -137,7 +137,7 @@ test('v8 eager skill profiles become name/description snapshots with the origina
     .prepare("UPDATE runs SET profile_json=json_set(profile_json,'$.skills',json(?)) WHERE id=?")
     .run(JSON.stringify([doc]), id);
   raw.exec(
-    'ALTER TABLE visitor_skills DROP COLUMN manual_only; DROP TABLE run_skill_snapshots; DROP TABLE skill_bodies; PRAGMA user_version=8',
+    'DROP TABLE run_source_drafts; ALTER TABLE runs DROP COLUMN task_submission_id; ALTER TABLE runs DROP COLUMN task_conversation_id; ALTER TABLE visitor_skills DROP COLUMN manual_only; DROP TABLE run_skill_snapshots; DROP TABLE skill_bodies; PRAGMA user_version=8',
   );
   raw.close();
   const db = new Store(path);

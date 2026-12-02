@@ -4,13 +4,13 @@ import type { TextContent } from '@earendil-works/pi-ai';
 import type { ReadToolInput } from '@earendil-works/pi-coding-agent';
 import { readDefinition } from './skills.ts';
 import { decide, routingTool } from './delivery.ts';
-import type { Store } from './store.ts';
-import { compileProject, applicationFiles } from './source-project.ts';
+import type { AgentScope, Store } from './store.ts';
+import { compileProject, applicationFiles, mergeSourceFiles } from './source-project.ts';
 import { diagnose } from './validation.ts';
 function toolText(data: unknown) {
   return [{ type: 'text', text: JSON.stringify(data) }] as TextContent[];
 }
-export function builderTools(db: Store, scope?: string) {
+export function builderTools(db: Store, scope?: AgentScope) {
   const chooseDeliverable = defineTool({
     ...routingTool,
     replay: 'safe',
@@ -88,10 +88,41 @@ export function builderTools(db: Store, scope?: string) {
     if (delivery && delivery.kind !== 'page') throw new Error('This turn does not permit an app version.');
     return r;
   };
+  const fileList = arr(obj({ path: str(), content: str() }));
+  const writeAppFiles = defineTool({
+    name: 'writeAppFiles',
+    description:
+      'Save a small batch of complete application source files to this run. Use src/page.html (fragment), src/styles.css, src/main.ts or relative modules under src/. Send only new or changed files. The result lists durable draft paths; checkApp compiles them.',
+    parameters: obj({ files: fileList }),
+    replay: 'safe',
+    execute: async ({ files }, api) => {
+      const r = pageWork(api.conversationId);
+      db.revisions.tool(r.id, api.callId, 'writeAppFiles');
+      try {
+        const paths = db.writeSourceDraft(r, files);
+        db.trace(
+          r.id,
+          'files-' + api.callId,
+          '已保存草稿 · ' +
+            files
+              .map((f) => f.path)
+              .join('、')
+              .slice(0, 130),
+        );
+        return { output: toolText({ saved: paths }) };
+      } catch (e) {
+        return {
+          isError: true,
+          output: toolText({ diagnostics: [e instanceof Error ? e.message : '无法保存源码草稿'] }),
+        };
+      }
+    },
+  });
   const checkApp = defineTool({
     name: 'checkApp',
-    description: 'Check the complete new app. Returns candidateId on success, diagnostics otherwise.',
-    parameters: obj({ title: str(), summary: str(), files: arr(obj({ path: str(), content: str() })) }),
+    description:
+      'Compile and validate the app. With a saved draft, files contains only remaining or corrected files (or []). Without a draft supply the complete source under src/. Returns candidateId or diagnostics.',
+    parameters: obj({ title: str(), summary: str(), files: fileList }),
     replay: 'safe',
     execute: async (a, api) => {
       const r = pageWork(api.conversationId);
@@ -105,7 +136,12 @@ export function builderTools(db: Store, scope?: string) {
       let artifact;
       let issues: string[];
       try {
-        artifact = await compileProject(a.title, a.summary, a.files, db.base(r)?.source.edits ?? []);
+        const base = db.base(r)?.source,
+          draft = db.sourceDraft(r.id);
+        const files = draft.length
+          ? mergeSourceFiles(mergeSourceFiles(base ? applicationFiles(base) : [], draft), a.files)
+          : a.files;
+        artifact = await compileProject(a.title, a.summary, files, base?.edits ?? []);
         issues = diagnose(artifact);
       } catch (e) {
         issues = [String(e instanceof Error ? e.message : e).slice(0, 450)];
@@ -139,5 +175,5 @@ export function builderTools(db: Store, scope?: string) {
       return { output: toolText({ versionId }), control: { terminate: true } };
     },
   });
-  return [chooseDeliverable, read, progress, readVersion, checkApp, commitApp];
+  return [chooseDeliverable, read, progress, readVersion, writeAppFiles, checkApp, commitApp];
 }

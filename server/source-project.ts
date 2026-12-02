@@ -151,12 +151,38 @@ export function versionSource(a: Artifact, project: string): ProjectSource {
 export function withVisualEdits(source: ProjectSource, edits: VisualEdit[]): ProjectSource {
   return {
     files: source.files.map((f) =>
-      f.path === 'src/atoms/visual-edits.json'
-        ? { ...f, content: JSON.stringify(edits, null, 2) + '\n' }
-        : f,
+      f.path === 'src/atoms/visual-edits.json' ? { ...f, content: JSON.stringify(edits, null, 2) + '\n' } : f,
     ),
     edits,
   };
+}
+export function validateSourceFiles(files: SourceFile[]) {
+  if (!Array.isArray(files) || files.length > 48 || Buffer.byteLength(JSON.stringify(files)) > 105000)
+    throw Error('项目最多 48 个源文件、105 KB。');
+  const paths = new Set<string>();
+  for (const f of files) {
+    if (!f || typeof f.path !== 'string' || typeof f.content !== 'string')
+      throw Error('文件需要 path 和 content。');
+    if (paths.has(f.path)) throw Error('同一批文件重复提交了 ' + f.path.slice(0, 150));
+    if (f.path === 'src/atoms/visual-edits.json') {
+      if (!validEdits(JSON.parse(f.content))) throw Error('预览编辑文件无效。');
+    } else if (f.path.length > 150 || !pathPattern.test(f.path) || f.path.startsWith('src/atoms/')) {
+      throw Error(
+        '不支持的源文件路径 ' +
+          f.path.slice(0, 150) +
+          '。使用 src/page.html、src/styles.css、src/main.ts 或 src/ 下的本地 .ts/.js/.css/.html/.json 模块。',
+      );
+    }
+    paths.add(f.path);
+  }
+}
+
+export function mergeSourceFiles(base: SourceFile[], changes: SourceFile[]) {
+  validateSourceFiles(changes);
+  const files = new Map([...base, ...changes].map((file) => [file.path, file]));
+  const merged = [...files.values()];
+  validateSourceFiles(merged);
+  return merged;
 }
 export async function compileProject(
   title: string,
@@ -164,30 +190,13 @@ export async function compileProject(
   files: SourceFile[],
   edits: VisualEdit[] = [],
 ): Promise<Artifact> {
-  if (!Array.isArray(files) || files.length > 48 || Buffer.byteLength(JSON.stringify(files)) > 105000)
-    throw Error('项目最多 48 个源文件、105 KB。');
-  const overrides = files.filter((f) => f?.path === 'src/atoms/visual-edits.json');
-  if (overrides.length) {
-    if (overrides.length !== 1) throw Error('重复的预览编辑文件。');
-    const next = JSON.parse(overrides[0].content);
-    if (!validEdits(next)) throw Error('预览编辑文件无效。');
-    edits = next;
-    files = files.filter((f) => f.path !== 'src/atoms/visual-edits.json');
+  validateSourceFiles(files);
+  const overrides = files.find((f) => f.path === 'src/atoms/visual-edits.json');
+  if (overrides) {
+    edits = JSON.parse(overrides.content);
+    files = files.filter((f) => f !== overrides);
   }
-  const contents = new Map<string, string>();
-  for (const file of files) {
-    if (
-      !file ||
-      typeof file.path !== 'string' ||
-      file.path.length > 150 ||
-      !pathPattern.test(file.path) ||
-      file.path.startsWith('src/atoms/') ||
-      contents.has(file.path) ||
-      typeof file.content !== 'string'
-    )
-      throw Error('源文件路径无效、重复或使用了保留目录。');
-    contents.set(file.path, file.content);
-  }
+  const contents = new Map(files.map((f) => [f.path, f.content]));
   if (entries.some((p) => !contents.has(p))) throw Error('需要 ' + entries.join('、'));
   const result = await build({
     entryPoints: ['src/main.ts', 'src/styles.css'],

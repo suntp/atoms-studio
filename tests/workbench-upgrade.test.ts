@@ -219,3 +219,27 @@ test('syntax highlighting preserves every character and the colors of multiline 
   assert.equal(lines[1][0].type, 'comment');
   assert.ok(lines[2].some((t) => t.type === 'keyword' && t.text === 'export'));
 });
+
+test('saved source batches survive calls, enforce paths, and clear on new guidance', (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, '草稿');
+  const id = db.admit(owner, p.id, {
+      requestId: 'new',
+      baseId: null,
+      choice: 'default',
+      model: 'gpt-6.2-sol',
+      prompt: '生成网页',
+    }),
+    r = db.activeWork(id);
+  db.writeSourceDraft(r, [{ path: 'src/page.html', content: '<main>草稿</main>' }]);
+  db.writeSourceDraft(r, [{ path: 'src/styles.css', content: 'main{margin:0}' }]);
+  assert.throws(() => db.writeSourceDraft(r, [{ path: 'index.html', content: 'bad' }]), /index.html/);
+  assert.deepEqual(
+    db.sourceDraft(id).map((f) => f.path),
+    ['src/page.html', 'src/styles.css'],
+  );
+  db.guidance.accept(db, owner, p.id, id, 'update', '改为书架');
+  assert.deepEqual(db.sourceDraft(id), []);
+});

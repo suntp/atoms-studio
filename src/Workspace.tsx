@@ -420,7 +420,13 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                   : run.manual
                     ? '网页编辑'
                     : 'Atoms'}{' '}
-                <small>{run.manual ? '手动保存' : MODEL_NAMES[run.model]}</small>
+                <small>
+                  {run.manual
+                    ? '手动保存'
+                    : run.trace[0]?.key === 'status-snapshot'
+                      ? '项目任务记录'
+                      : MODEL_NAMES[run.model]}
+                </small>
               </div>
               {run.agent && <AgentCard agent={run.agent} status={run.status} error={run.error} />}
               {!run.agent && (

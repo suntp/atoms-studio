@@ -104,6 +104,15 @@ test('Pi exposes effective tools and effort on the request where the delivery ph
   const { providerModels } = await import('../server/config.ts');
   const db = new Store(':memory:');
   t.after(() => db.close());
+  const owner = db.visitor(undefined).id,
+    project = db.createProject(owner, 'wire').id;
+  const id = db.admit(owner, project, {
+    requestId: 'wire',
+    baseId: null,
+    choice: 'default',
+    model: 'gpt-6.2-sol',
+    prompt: 'hello',
+  });
   new ProviderEvents(db);
   const model = providerModels.getModel('openai', 'gpt-6.2-sol')!;
   let names: string[] = [],
@@ -126,7 +135,7 @@ test('Pi exposes effective tools and effort on the request where the delivery ph
               },
             ],
           },
-          { role: 'user', content: 'ATOMS_RUN 00000000-0000-4000-8000-000000000001\nhello', timestamp: 2 },
+          { role: 'user', content: 'ATOMS_RUN ' + id + '\nhello', timestamp: 2 },
         ],
       },
       {
@@ -154,4 +163,26 @@ test('Pi exposes effective tools and effort on the request where the delivery ph
   assert.ok(
     !inputTypes.some((v) => ['additional_tools', 'tool_search_output', 'configuration_update'].includes(v)),
   );
+  const r = db.activeWork(id);
+  // Pi can start a continuation after the eighth turn. Its transport must still require a reservation.
+  for (let i = 0; i < 8; i++) {
+    db.reserve(r, 20);
+    db.settleAttempt(r, r.model, { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, false);
+  }
+  let networkCalls = 0;
+  const denied = await providerModels
+    .streamSimple(
+      model,
+      { messages: [{ role: 'user', content: 'ATOMS_RUN ' + id + '\nhello', timestamp: 1 }] },
+      {
+        apiKey: 'local-fixture',
+        fetch: async () => {
+          networkCalls++;
+          throw Error('unexpected transport');
+        },
+      },
+    )
+    .result();
+  assert.equal(networkCalls, 0);
+  assert.match(denied.errorMessage ?? '', /模型调用上限/);
 });

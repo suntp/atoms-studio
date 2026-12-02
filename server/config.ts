@@ -38,7 +38,7 @@ export const config = {
   visitorMicros: Math.floor(numberSetting('VISITOR_BUDGET_USD', 20, 0.01, 1000) * 1e6),
   maxOutput: 8000,
   maxCalls: 8,
-  maxActive: 2,
+  maxActive: Math.trunc(numberSetting('AGENT_CONCURRENCY', 8, 1, 32)),
   maxProjects: 30,
 };
 export function catalog(): Catalog {

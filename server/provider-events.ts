@@ -1,6 +1,8 @@
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import type { Message } from '@earendil-works/pi-ai';
 import type { Store } from './store.ts';
+import { prepareRequest } from './agent-request.ts';
+import { verificationRequest } from './verification.ts';
 import { maxWindow, type LinkSource } from '../shared/workbench.ts';
 import type { ModelId } from '../shared/types.ts';
 import { providerModels } from './config.ts';
@@ -65,7 +67,11 @@ export class ProviderEvents {
           ),
       streamSimple: (model, context, options) => {
         const id = marker(context.messages);
-        if (!id) return provider.streamSimple(model, context, options);
+        const work = id ? this.db.activeWork(id) : undefined;
+        const elapsed = work?.startedAt ? Date.now() - work.startedAt : 0;
+        const total = work && this.db.delivery(work)?.kind === 'page' ? 360_000 : 900_000;
+        const deadline = AbortSignal.timeout(Math.max(1, Math.min(180_000, total - elapsed)));
+        const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
         // Pi normally declares tools and effort inside the transcript on these models.
         // Put them on the request so the current phase can select the effective tool list and effort.
         const requestModel = {
@@ -79,6 +85,23 @@ export class ProviderEvents {
         };
         return provider.streamSimple(requestModel, context, {
           ...options,
+          signal,
+          // Pi isolates extension-hook exceptions. Enforce the reservation at the transport boundary,
+          // where a rejected payload prevents the HTTP request from being sent.
+          onPayload: async (payload, m) => {
+            if (!id) throw Error('Missing task identity');
+            if (elapsed >= total) throw Error('任务执行时限已到');
+            const raw = ((await options?.onPayload?.(payload, m)) ?? payload) as Record<string, unknown>;
+            const r = this.db.activeWork(id);
+            if (this.db.revisions.ticket(id)?.verify === id) {
+              const body = verificationRequest(this.db, r, raw);
+              this.begin(id, false);
+              return body;
+            }
+            const { body, liveText, sourceLimit } = prepareRequest(this.db, r, raw);
+            this.begin(id, liveText, sourceLimit);
+            return body;
+          },
           onResponse: async (r, m) => {
             const value = (k: string) => {
               const x = r.headers[k];
@@ -92,7 +115,7 @@ export class ProviderEvents {
             await options?.onResponse?.(r, m);
           },
           onProviderStreamEvent: async (e, m) => {
-            this.accept(id, e as Wire);
+            if (id) this.accept(id, e as Wire);
             await options?.onProviderStreamEvent?.(e, m);
           },
         });
@@ -214,6 +237,7 @@ export class ProviderEvents {
         recordVerification: '记录独立复测结论',
         reportProgress: '发布处理计划',
         readVersion: '读取基线',
+        writeAppFiles: '分批写入源码',
         checkApp: '校验候选源码',
         commitApp: '保存应用',
         readFile: '读取文件',

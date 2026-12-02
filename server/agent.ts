@@ -21,14 +21,15 @@ import { pendingInstruction } from './guidance.ts';
 import { ProviderEvents } from './provider-events.ts';
 import { pluginExtensions } from './extensions.ts';
 import { verifierExtension, verificationInstructions } from './verification.ts';
-import { prepareRequest } from './agent-request.ts';
 import { config, providerModels, PublicError } from './config.ts';
-import { Store, type Work } from './store.ts';
+import { Store, type Work, type AgentScope } from './store.ts';
 
 import { agentInstructions, runPrompt } from './prompt.ts';
 
 function readableFailure(reason: unknown) {
   const s = typeof reason === 'string' ? reason : (JSON.stringify(reason) ?? '');
+  if (s.includes('源码输出连续')) return '源码输出连续两次达到上限，已停止重复生成。';
+  if (s.includes('任务执行时限')) return '本次任务达到执行时限，已有版本和聊天记录已保留。';
   if (s.includes('访客今日剩余预算')) return '访客今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。';
   if (s.includes('全站今日剩余预算')) return '全站今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。';
   if (/quota|insufficient_quota|budget|预算|额度/i.test(s))
@@ -43,7 +44,7 @@ function readableFailure(reason: unknown) {
   if (/检查|候选|源码|过大|样式/.test(s)) return '候选未能通过检查。请缩小改动范围后重试。';
   return '本轮请求未完成。可以补充要求再试，已有对话与版本仍然保留。';
 }
-function extensions(db: Store, events: ProviderEvents, scope?: string) {
+function extensions(db: Store, events: ProviderEvents, scope?: AgentScope) {
   return defineExtension({
     name: 'atoms-app-builder',
     tools: builderTools(db, scope),
@@ -94,15 +95,10 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
             ],
           };
         },
-        beforeProviderRequest: ({ payload }, api) => {
-          const r = db.bound(api.conversationId, scope);
-          const { body, liveText, sourceLimit } = prepareRequest(db, r, payload as Record<string, unknown>);
-          events.begin(r.id, liveText, sourceLimit);
-          return { payload: body };
-        },
         afterResponse: (message, api) => {
           const r = db.bound(api.conversationId, scope);
           const searches = events.flush(r.id);
+          const cutoff = message.stopReason === 'length' && db.delivery(r)?.kind === 'page';
           db.settleAttempt(
             r,
             message.responseModel ?? message.model,
@@ -114,13 +110,28 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
               message.content.every(
                 (part) => part.type === 'thinking' || (part.type === 'text' && !part.text.trim()),
               ),
+            cutoff,
           );
+          if (cutoff)
+            db.trace(
+              r.id,
+              'cutoff-' + db.buildCutoffs(r.id),
+              '本次源码输出达到长度上限，未完整写入的文件需要分批生成。',
+            );
         },
         onYield: (message, api) => {
           const r = db.bound(api.conversationId, scope);
           events.flush(r.id);
           const delivery = db.delivery(r);
           if (db.guidance.pending(r.id)) return { kind: 'continue', continue: pendingInstruction };
+          if (delivery?.kind === 'page' && message.stopReason === 'length') {
+            if (db.buildCutoffs(r.id) >= 2) return;
+            return {
+              kind: 'continue',
+              continue:
+                'Your last output was cut off. Keep saved draft files. Write one short, complete file at a time; avoid decorative code and use the required src/ paths.',
+            };
+          }
           if (delivery && delivery.kind !== 'reply') {
             return {
               kind: 'continue',
@@ -142,12 +153,18 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
 export async function createWorker(db: Store) {
   const events = new ProviderEvents(db),
     open = new Set<Harness>();
-  async function openRuntime(scope?: string, verify?: Work) {
-    const directory = scope ? join(config.directory, 'agents', scope) : config.directory;
-    const runtimePath = verify ? join(directory, 'acceptance', verify.id) : directory;
+  async function openRuntime(work?: Work, verify = false) {
+    const scope = work?.scope === 'task' ? { runId: work.id } : work?.projectId;
+    const directory = work ? join(config.directory, 'agents', work.projectId) : config.directory;
+    const runtimePath =
+      verify && work
+        ? join(directory, 'acceptance', work.id)
+        : work?.scope === 'task'
+          ? join(directory, 'runs', work.id)
+          : directory;
     mkdirSync(runtimePath, { recursive: true, mode: 0o700 });
     const registry = createRegistry(),
-      core = verify ? verifierExtension(db, verify, events) : extensions(db, events, scope),
+      core = verify && work ? verifierExtension(db, work, events) : extensions(db, events, scope),
       addons = pluginExtensions(db, scope);
     registry.install(core);
     if (!verify) for (const ext of Object.values(addons)) registry.install(ext);
@@ -184,10 +201,8 @@ export async function createWorker(db: Store) {
     if (ticket && !verifying && ticket.source !== r.baseId)
       throw new PublicError(409, '点选后项目基线已变化。请在最新版本重新点选。');
     if (verifying && !ticket.candidate) throw new PublicError(409, '构建未产生候选版本，本次未执行复测。');
-    const isolated = r.scope === 'project',
-      bundle = await (isolated
-        ? openRuntime(r.projectId, verifying ? r : undefined)
-        : (legacy ??= openRuntime()));
+    const isolated = r.scope !== 'legacy',
+      bundle = await (isolated ? openRuntime(r, verifying) : (legacy ??= openRuntime()));
     const { harness, core, addons } = bundle;
     if (closing) {
       if (open.delete(harness)) await harness.close(ctx);
@@ -217,6 +232,7 @@ export async function createWorker(db: Store) {
       if (!conversation) throw new Error('Conversation unavailable');
       if (conversationId === null) {
         if (verifying) db.revisions.conversation(r.id, conversation.id);
+        else if (r.scope === 'task') db.taskConversation(r.id, conversation.id);
         else db.conversation(r.projectId, conversation.id, isolated);
       }
       const submissionId = verifying ? ticket.submission : r.submissionId;

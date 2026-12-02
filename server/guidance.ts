@@ -55,6 +55,23 @@ export class RunGuidance {
           throw new PublicError(409, '这次补充消息的内容已改变，请重新发送。');
         return { runId: run, fresh: false };
       }
+      if (!files.length) {
+        const previous = this.sql
+          .prepare('SELECT id,user_prompt FROM runs WHERE project_id=? AND client_request_id=?')
+          .get(project, key);
+        if (previous) {
+          if (previous.user_prompt !== prompt) throw new PublicError(409, '此消息标识已经用于其他内容。');
+          return { runId: String(previous.id), fresh: false };
+        }
+        const snapshot = db.history.lookup(project, prompt, run);
+        if (snapshot) {
+          const original = db.run(owner, run);
+          return {
+            runId: db.statusReply(project, key, original.baseId, 'default', original.model, prompt, snapshot),
+            fresh: true,
+          };
+        }
+      }
       if (
         target.drained ||
         target.waiting ||
@@ -76,6 +93,7 @@ export class RunGuidance {
         )
         .run(run, key, prompt, encoded, Date.now());
       this.sql.prepare('DELETE FROM run_candidates WHERE run_id=?').run(run);
+      this.sql.prepare('DELETE FROM run_source_drafts WHERE run_id=?').run(run);
       if (!db.revisions.ticket(run))
         this.sql
           .prepare(

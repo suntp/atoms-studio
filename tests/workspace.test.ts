@@ -14,7 +14,7 @@ const request = {
   model: 'gpt-6.2-sol' as const,
   prompt: '这个文件有几行？',
 };
-test('project runtimes may reuse Pi numeric IDs without sharing files, conversation or settings', (t) => {
+test('task runtimes may reuse Pi numeric IDs without sharing files, conversation or settings', (t) => {
   const db = new Store(':memory:');
   t.after(() => db.close());
   const a = db.visitor(undefined).id,
@@ -25,11 +25,13 @@ test('project runtimes may reuse Pi numeric IDs without sharing files, conversat
   prefs.models['gpt-6.2-sol'] = { context: 16000, effort: 'low' };
   db.workspace.savePreferences(a, prefs);
   const run = db.admit(a, p.id, { ...request, uploads: [{ name: 'notes.txt', text: 'red\nblue\n' }] });
-  db.admit(b, q.id, request);
-  db.conversation(p.id, 1, true);
-  db.conversation(q.id, 1, true);
-  const first = db.bound(1, p.id),
-    second = db.bound(1, q.id);
+  const other = db.admit(b, q.id, request);
+  db.taskConversation(run, 1);
+  db.taskConversation(other, 1);
+  const first = db.bound(1, { runId: run }),
+    second = db.bound(1, { runId: other });
+  db.submission(run, 2);
+  db.submission(other, 2);
   assert.equal(first.id, run);
   assert.notEqual(first.id, second.id);
   assert.equal(db.policy(first).context, 16000);
@@ -44,6 +46,11 @@ test('project runtimes may reuse Pi numeric IDs without sharing files, conversat
   assert.equal(db.run(a, run).kind, 'chat');
   assert.throws(() => db.run(b, run));
   assert.ok(db.memory(p.id, '', 1000).some((x) => x.assistant === '文件有两行。'));
+  const next = db.admit(a, p.id, { ...request, requestId: 'next' });
+  db.taskConversation(next, 1);
+  db.submission(next, 2);
+  assert.throws(() => db.bound(1, { runId: run }));
+  assert.equal(db.bound(1, { runId: next }).submissionId, 2);
 });
 test('a due occurrence is admitted once, survives a busy project and meters cached input correctly', (t) => {
   const old = process.env.OPENAI_API_KEY;
@@ -155,4 +162,31 @@ test('only an empty first provider failure before a search can authorize a retry
     }
     db.drain(id);
   }
+});
+
+test('live and failed tasks can be followed up without waiting, even after another conversation turn', (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, '书架');
+  const id = db.admit(owner, p.id, { ...request, prompt: '做一个个人阅读书架。' }),
+    work = db.activeWork(id);
+  db.trace(id, 'model-1', '分批生成页面源码', 'generating');
+  const live = { ...request, requestId: 'status', prompt: '什么进度了', enqueue: true };
+  const snapshot = db.admit(owner, p.id, live);
+  assert.equal(db.admit(owner, p.id, live), snapshot);
+  assert.match(db.run(owner, snapshot).summary!, /书架.*正在生成.*分批生成/);
+  assert.equal(db.pending()[0].id, id);
+  db.rejected(work, 'bad', ['不支持的源文件路径 src/App.jsx']);
+  db.drain(id);
+  const why = db.admit(owner, p.id, { ...live, requestId: 'why', prompt: '怎么生成失败了' });
+  assert.match(db.run(owner, why).summary!, /书架.*生成失败.*App\.jsx/);
+  const later = JSON.parse(db.envelope(p.id, null, 'next', '基于原要求继续', [], 16000));
+  assert.ok(
+    later.recentConversation.some(
+      (r: { user: string; assistant: string }) => r.user.includes('书架') && r.assistant.includes('App.jsx'),
+    ),
+  );
+  const other = db.createProject(db.visitor(undefined).id, '另一个项目');
+  assert.equal(db.history.lookup(other.id, '什么进度了'), null);
 });

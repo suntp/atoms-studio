@@ -84,6 +84,32 @@ export function verifiedResult(
     return { result: 'inconclusive', override: '前后两版浏览器观测一致，无法证明这条修订已生效。' };
   return { result };
 }
+export function verificationRequest(db: Store, r: Work, payload: Record<string, unknown>) {
+  const previous = db.revisions.ticket(r.id)!.replay,
+    name = previous ? 'recordVerification' : 'replayMobilePreview';
+  const original = payload as Record<string, unknown>;
+  const tools = (original.tools as { name?: string }[]).filter(
+    (t) => t.name === 'replayMobilePreview' || t.name === 'recordVerification',
+  );
+  const body = {
+    ...original,
+    tools,
+    tool_choice: { type: 'function', name },
+    parallel_tool_calls: false,
+    store: false,
+    max_output_tokens: 1600,
+  };
+  db.guidance.apply(r.id, body);
+  const meter = measureModelInput(body);
+  db.reserve(r, payloadTokens(body), false, meter.setup, {
+    purpose: 'verify',
+    label: previous ? '验收 Agent 正在判读两版实测证据' : '验收 Agent 正在准备独立复测',
+    output: 1600,
+    meterInput: meter.total,
+    parts: meter.parts,
+  });
+  return body;
+}
 export function verifierExtension(db: Store, r: Work, events: ProviderEvents) {
   const ticket = () => db.revisions.ticket(r.id)!;
   const input = JSON.parse(ticket().input) as RevisionInput;
@@ -161,33 +187,6 @@ export function verifierExtension(db: Store, r: Work, events: ProviderEvents) {
         },
       }),
       hook(GenerationTask, {
-        beforeProviderRequest: ({ payload }) => {
-          const previous = ticket().replay,
-            name = previous ? 'recordVerification' : 'replayMobilePreview';
-          const original = payload as Record<string, unknown>;
-          const tools = (original.tools as { name?: string }[]).filter(
-            (t) => t.name === 'replayMobilePreview' || t.name === 'recordVerification',
-          );
-          const body = {
-            ...original,
-            tools,
-            tool_choice: { type: 'function', name },
-            parallel_tool_calls: false,
-            store: false,
-            max_output_tokens: 1600,
-          };
-          db.guidance.apply(r.id, body);
-          const meter = measureModelInput(body);
-          db.reserve(r, payloadTokens(body), false, meter.setup, {
-            purpose: 'verify',
-            label: previous ? '验收 Agent 正在判读两版实测证据' : '验收 Agent 正在准备独立复测',
-            output: 1600,
-            meterInput: meter.total,
-            parts: meter.parts,
-          });
-          events.begin(r.id, false);
-          return { payload: body };
-        },
         afterResponse: (m) => {
           events.flush(r.id);
           db.settleAttempt(

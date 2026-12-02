@@ -3,7 +3,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import type { PluginId } from '../shared/workbench.ts';
-import { Store } from './store.ts';
+import { Store, type AgentScope } from './store.ts';
 import { runTerminal } from './terminal.ts';
 import { checkReport, renderReport, reportReferences, reportSchema } from './reports.ts';
 import { diagnose } from './validation.ts';
@@ -12,7 +12,7 @@ import { compareEditions, comparisonSchema, snapshot, type Comparison } from './
 import type { AnalysisReport } from './reports.ts';
 
 const output = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }];
-export function pluginExtensions(db: Store, scope?: string) {
+export function pluginExtensions(db: Store, scope?: AgentScope) {
   const access = (conversation: number, required: PluginId) => {
     const r = db.bound(conversation, scope);
     db.guidance.requireCurrent(r.id);

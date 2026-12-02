@@ -1,4 +1,4 @@
-import { config } from './config.ts';
+import { config, PublicError } from './config.ts';
 import { routingChoice } from './tool-catalog.ts';
 import { classifyInstructions, reportingWindow, routingTool } from './delivery.ts';
 import { buildInstructions } from './prompt.ts';
@@ -91,6 +91,10 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
           ' Compare current findings with previousEdition by meaning, even if titles or ordering changed. Pair every current topic to at most one previous ID; use 0 for a genuinely new topic. Mark evidence and judgment independently; rephrasing alone is unchanged. Explain the overall conclusion change or continuity in the user language. Older claims and links are historical comparison data, not evidence for this period.';
     }
   } else if (kind === 'page') {
+    const draft = db.sourceDraft(r.id);
+    const cutoffs = db.buildCutoffs(r.id);
+    if (cutoffs >= 2) throw new PublicError(422, '源码输出连续两次达到上限');
+    const canStage = functions.some((t) => t.name === 'writeAppFiles');
     purpose = 'build';
     label = '构建可预览网页';
     if (db.hasCandidate(r.id)) {
@@ -100,7 +104,7 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
       force('readVersion');
       label = '读取待修改的网页';
     } else if (db.revisions.ticket(r.id)) {
-      tools = functions.filter((t) => t.name === 'checkApp' || t.name === 'read');
+      tools = functions.filter((t) => ['checkApp', 'writeAppFiles', 'read'].includes(t.name ?? ''));
       choice = 'required';
       label = '构建 Agent 正在修订手机点选的元素';
     } else if (search === 'required' && !db.searched(r.id)) {
@@ -108,16 +112,32 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
       web = true;
       choice = { type: 'web_search' };
       label = '检索网页所需资料';
+    } else if (canStage && !r.baseId && !draft.length) {
+      tools = standard.filter((t) =>
+        ['writeAppFiles', 'read', 'readDocument', 'readFile', 'listFiles'].includes(t.name ?? ''),
+      );
+      choice = 'required';
+      label = '分批生成页面源码';
+      data.next =
+        'Start with a small batch containing src/page.html and src/styles.css. Write compact functional UI; keep the whole first batch under about 1600 tokens. Do not repeat a plan. Leave src/main.ts and behavior for the next call.';
     } else {
-      tools = standard.filter((t) => !['commitApp', 'clarify'].includes(t.name ?? ''));
+      tools = standard.filter(
+        (t) => !['commitApp', 'clarify', 'reportProgress', 'readVersion'].includes(t.name ?? ''),
+      );
       choice = 'required';
     }
+    if (draft.length) data.savedDraftPaths = draft.map((f) => f.path);
+    if (cutoffs)
+      data.recovery =
+        'A previous output was truncated. Send one small complete file, then check the saved files. Do not resend saved code.';
     instruction =
-      'A working page or revision is the deliverable for this turn. Use the baseline if available, then checkApp with the complete artifact. Static content pages can use empty JavaScript. Implement requested actions in interactive pages. After validation commit the candidate. A textual explanation or a code fence cannot complete this turn.';
+      'A working page or revision is the deliverable for this turn. Use the baseline if available, then use writeAppFiles for short batches and checkApp with only remaining or corrected files. Keep working code minimal for the requested features. Static content pages can use empty JavaScript. Implement requested actions in interactive pages. After validation commit the candidate. A textual explanation or a code fence cannot complete this turn.';
   } else {
     liveText = true;
     tools =
-      kind === 'reply' ? standard.filter((t) => !['checkApp', 'commitApp'].includes(t.name ?? '')) : standard;
+      kind === 'reply'
+        ? standard.filter((t) => !['writeAppFiles', 'checkApp', 'commitApp'].includes(t.name ?? ''))
+        : standard;
     web = search !== 'disabled';
     if (search === 'required' && !db.searched(r.id)) choice = { type: 'web_search' };
     if (kind === 'reply')

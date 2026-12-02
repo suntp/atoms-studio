@@ -183,7 +183,8 @@ test('draft sizing uses text and image inputs, frozen history limits, and the cu
   db.drain(id);
   const limited = defaultPreferences();
   for (const policy of Object.values(limited.models)) policy.context = 8192;
-  assert.equal(db.contextMeter(p.id, limited, input.model).next!.recentTurns.length, 0);
+  assert.equal(db.contextMeter(p.id, limited, input.model).next!.recentTurns.length, 1);
+  assert.match(db.memory(p.id, '', 500)[0].assistant, /历史节选/);
   limited.models['gpt-6.2-astra'].context = 32000;
   const expanded = db.contextMeter(p.id, limited, input.model).next!;
   assert.equal(expanded.recentTurns.length, 1);

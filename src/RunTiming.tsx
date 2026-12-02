@@ -18,10 +18,13 @@ export function RunTiming({ run }: { run: Run }) {
   return (
     <div className="run-timing">
       <Clock3 size={12} />
-      {run.waiting ? (
+      {run.waiting || (!run.startedAt && !run.finishedAt) ? (
         '排队 ' + duration(now - run.createdAt)
       ) : (
         <>
+          {run.startedAt && run.startedAt - run.createdAt >= 1000 && (
+            <span>排队 {duration(run.startedAt - run.createdAt)}</span>
+          )}
           <span>
             {run.finishedAt ? '耗时 ' : '已用时 '}
             {duration(end - start)}
