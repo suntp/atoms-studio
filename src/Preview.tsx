@@ -117,7 +117,7 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
       calls = 0;
     const frame = document.createElement('iframe');
     frame.title = `${data.artifact.title}的可操作预览`;
-    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms');
     frame.referrerPolicy = 'no-referrer';
     const channel = new MessageChannel();
     let textStart: VisualEdit[] | null = null;

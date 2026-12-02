@@ -88,6 +88,10 @@ test('replayed diagnostics and outbound reservations are bounded', (t) => {
 
 test('candidate checks accept interactive local markup and diagnose invalid code', () => {
   assert.deepEqual(diagnose(example), []);
+  assert.deepEqual(
+    diagnose({ ...example, html: '<dialog><form><input required><button>保存</button></form></dialog>' }),
+    [],
+  );
   const issues = diagnose({ ...example, html: '<video>文件</video>', js: 'let x = ;' });
   assert.ok(issues.some((s) => s.includes('video')));
   assert.ok(issues.some((s) => s.includes('语法')));

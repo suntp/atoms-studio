@@ -5,7 +5,7 @@ import type { Artifact, Json } from '../shared/types.ts';
 import { PublicError } from './config.ts';
 
 const allowedTags = new Set(
-  'a article aside b blockquote br button caption code col colgroup datalist dd details div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i input label legend li main mark nav ol option output p pre progress section select small span strong sub summary sup table tbody td textarea tfoot th thead time tr ul meter'.split(
+  'a article aside b blockquote br button caption code col colgroup datalist dd details dialog div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i input label legend li main mark nav ol option output p pre progress section select small span strong sub summary sup table tbody td textarea tfoot th thead time tr ul meter'.split(
     ' ',
   ),
 );

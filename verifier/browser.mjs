@@ -41,7 +41,7 @@ async function trial(browser, doc, input) {
       ({ doc, initial }) => {
         const frame = document.createElement('iframe'),
           channel = new MessageChannel();
-        frame.sandbox = 'allow-scripts';
+        frame.sandbox = 'allow-scripts allow-forms';
         let state = { value: initial, rev: 0 };
         window.trial = { ready: false, errors: 0 };
         channel.port1.onmessage = ({ data: m }) => {
