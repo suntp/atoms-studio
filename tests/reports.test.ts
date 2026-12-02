@@ -91,3 +91,60 @@ test('structured reports cite the collected evidence and render one checked, nav
     [],
   );
 });
+
+test('Pi exposes effective tools and effort on the request where the delivery phase can constrain them', async (t) => {
+  const { ProviderEvents } = await import('../server/provider-events.ts');
+  const { providerModels } = await import('../server/config.ts');
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  new ProviderEvents(db);
+  const model = providerModels.getModel('openai', 'gpt-6.2-sol')!;
+  let names: string[] = [],
+    inputTypes: string[] = [];
+  let captured = false;
+  await providerModels
+    .streamSimple(
+      model,
+      {
+        messages: [
+          {
+            role: 'system',
+            content: 'Test only',
+            timestamp: 1,
+            toolsAdded: [
+              {
+                name: 'chooseDeliverable',
+                description: 'Route',
+                parameters: { type: 'object', properties: {} },
+              },
+            ],
+          },
+          { role: 'user', content: 'ATOMS_RUN 00000000-0000-4000-8000-000000000001\nhello', timestamp: 2 },
+        ],
+      },
+      {
+        apiKey: 'fixture-only',
+        reasoning: 'high',
+        onPayload: (payload) => {
+          const body = payload as {
+            tools?: { name: string }[];
+            input: { type?: string }[];
+            reasoning?: { effort: string };
+          };
+          names = body.tools?.map((t) => t.name) ?? [];
+          inputTypes = body.input.map((i) => i.type ?? 'message');
+          captured = body.reasoning?.effort === 'high';
+          throw Error('fixture stops before any network I/O');
+        },
+        fetch: async () => {
+          throw Error('unexpected network call');
+        },
+      },
+    )
+    .result();
+  assert.ok(captured);
+  assert.deepEqual(names, ['chooseDeliverable']);
+  assert.ok(
+    !inputTypes.some((v) => ['additional_tools', 'tool_search_output', 'configuration_update'].includes(v)),
+  );
+});

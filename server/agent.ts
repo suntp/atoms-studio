@@ -78,6 +78,8 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     replay: 'safe',
     execute: async ({ message }, api) => {
       const r = db.bound(api.conversationId, scope);
+      const delivery = db.delivery(r);
+      if (delivery && delivery.kind !== 'page' && delivery.kind !== 'reply') throw new Error('Progress for research is published by the host.');
       const note = message.trim().slice(0, 260);
       if (!note) throw new Error('Empty progress update');
       db.trace(r.id, 'plan-' + api.callId, note);

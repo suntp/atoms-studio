@@ -65,7 +65,13 @@ export class ProviderEvents {
       streamSimple: (model, context, options) => {
         const id = marker(context.messages);
         if (!id) return provider.streamSimple(model, context, options);
-        return provider.streamSimple(model, context, {
+        // Pi normally declares tools and effort inside the transcript on these models.
+        // Put them on the request so the current phase can select the effective tool list and effort.
+        const requestModel = {
+          ...model,
+          compat: { ...model.compat, supportsAdditionalTools: false, supportsToolSearch: false, supportsMidConvoEffort: false },
+        };
+        return provider.streamSimple(requestModel, context, {
           ...options,
           onResponse: async (r, m) => {
             const value = (k: string) => {

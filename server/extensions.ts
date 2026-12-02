@@ -8,6 +8,7 @@ import { runTerminal } from './terminal.ts';
 import { checkReport, renderReport, reportReferences, reportSchema } from './reports.ts';
 import { diagnose } from './validation.ts';
 import { reportingWindow } from './delivery.ts';
+import { searchMode } from './prompt.ts';
 
 const output = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }];
 export function pluginExtensions(db: Store, scope?: string) {
@@ -15,6 +16,9 @@ export function pluginExtensions(db: Store, scope?: string) {
     const r = db.bound(conversation, scope);
     if (!db.policy(r).installed.includes(required))
       throw new Error('This plugin is disabled for this run.');
+    const delivery = db.delivery(r);
+    if (delivery?.kind === 'pending' || (delivery?.kind.startsWith('report') && required !== 'deepReports'))
+      throw new Error('This tool is not available during the current delivery phase.');
     return r;
   };
   return {
@@ -34,6 +38,8 @@ export function pluginExtensions(db: Store, scope?: string) {
               throw new Error('No report requested for this turn.');
             if (r.status === 'succeeded')
               return { output: output({ published: true }), control: { terminate: true } };
+            if (searchMode(r.prompt, db.policy(r).installed.includes('search')) !== 'disabled' && db.researchPasses(r.id) < 2)
+              return { isError: true, output: output({ diagnostics: ['Finish both evidence passes before publishing.'] }) };
             const refs = reportReferences(
               db.savedLive(r.id).sources,
               db.uploads(r.id).map((f) => f.name),

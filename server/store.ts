@@ -36,6 +36,9 @@ const versionCols = `v.id,v.version_no AS number,v.title,COALESCE((SELECT actual
  WHERE run_id=r.id AND actual_model IS NOT NULL ORDER BY attempt_no DESC LIMIT 1),r.resolved_model) AS model,
  r.assistant_summary AS summary,v.created_at AS createdAt`;
 const now = Date.now;
+const webCallMicros = 10_000;
+// One hosted pass can report multiple lookup IDs. Release this headroom on actual settlement.
+const webReserveMicros = 2 * webCallMicros;
 const dayStart = () => Math.floor(now() / 86_400_000) * 86_400_000;
 type RawRun = Omit<Run, 'trace' | 'question' | 'sources' | 'attachments'> & {
   trace: string;
@@ -498,7 +501,7 @@ export class Store {
               ...(rate.tiers ?? []).filter((t) => inputTokens > t.inputTokensAbove).map((t) => t.output),
             ) *
               output +
-            (webEnabled ? 10000 : 0),
+            (webEnabled ? webReserveMicros : 0),
         );
       const usage = `SELECT COALESCE(SUM(COALESCE(a.estimated_usd_micros,a.reserved_usd_micros)),0) n FROM run_attempts a JOIN runs r ON r.id=a.run_id JOIN projects p ON p.id=r.project_id WHERE a.started_at>=?`;
       const visitor = this.one<{ id: string }>(
@@ -547,7 +550,7 @@ export class Store {
         usage.output * p.output +
         usage.cacheRead * p.cacheRead +
         usage.cacheWrite * p.cacheWrite +
-        searches * 10000,
+        searches * webCallMicros,
     );
     if (!Number.isFinite(cost)) return;
     this.exec(

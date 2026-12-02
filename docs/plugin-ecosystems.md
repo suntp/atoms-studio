@@ -21,3 +21,5 @@
 ## 定时与休眠
 
 支持一次、每小时、每天、每周，保存开始时间和 IANA 时区。实例在线时每 10 秒检查到期任务。认领的 Railway VM 会休眠，仓库工作流以约 15 分钟的周期访问健康端点唤醒实例。工作流只使用公开 URL，不接收提示词或模型凭证。设置仓库 Actions 变量 `ATOMS_CLOCK_URL` 为线上 HTTPS 根地址启用该时钟。唤醒消耗正常的 Railway 运行额度。GitHub 排队或服务休眠会产生延迟，恢复后每个任务只补交最近一次应执行的任务。执行记录在对应项目中，与手动提交使用同一套限额。[GitHub Actions 的 schedule 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+深度报告通常做两轮取证，每轮可能产生多个供应商搜索调用编号。「额度与用量」按返回的不同调用编号计数。OpenAI 标准 Web Search 工具费为每千次 10 美元，搜索内容和模型 tokens 按所选模型计算。官方价目表没有单列每月免费搜索次数。账户有效的赠送额度按计费规则抵扣。[OpenAI 工具定价](https://developers.openai.com/api/docs/pricing) · [API 赠送额度](https://help.openai.com/en/articles/8264644-setting-up-and-managing-prepaid-api-billing)

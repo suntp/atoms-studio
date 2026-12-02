@@ -10,7 +10,7 @@ const allowedTags = new Set(
   ),
 );
 const allowedAttributes = new Set(
-  'class id style title role tabindex type name value placeholder min max step checked selected disabled readonly multiple required maxlength minlength rows cols for scope colspan rowspan hidden open aria-label autocomplete href data-key'.split(
+  'class id style title role lang dir tabindex type name value placeholder min max step checked selected disabled readonly multiple required maxlength minlength rows cols for scope colspan rowspan hidden open aria-label autocomplete href data-key'.split(
     ' ',
   ),
 );
