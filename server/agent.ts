@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { arr, obj, oneOf, str } from '@earendil-works/pi-schema';
+import { obj, str } from '@earendil-works/pi-schema';
 import {
   createRegistry,
   defineExtension,
@@ -20,12 +20,12 @@ import {
 import { ProviderEvents } from './provider-events.ts';
 import { pluginExtensions } from './extensions.ts';
 import { prepareRequest } from './agent-request.ts';
-import { decide } from './delivery.ts';
+import { decide, routingTool } from './delivery.ts';
 import { config, providerModels, PublicError } from './config.ts';
 import { Store, type Work } from './store.ts';
 import { diagnose } from './validation.ts';
 
-import { instructions } from './prompt.ts';
+import { agentInstructions, runPrompt } from './prompt.ts';
 
 function toolText(data: unknown) {
   return [{ type: 'text', text: JSON.stringify(data) }] as TextContent[];
@@ -46,14 +46,7 @@ function readableFailure(reason: unknown) {
 }
 function extensions(db: Store, events: ProviderEvents, scope?: string) {
   const chooseDeliverable = defineTool({
-    name: 'chooseDeliverable',
-    description:
-      'Determine the deliverable from the current request and prior project context. Specify an explicit format only when requested; complete reports default to webpages.',
-    parameters: obj({
-      intent: oneOf(['answer', 'website', 'analysis_report'] as const),
-      format: oneOf(['default', 'webpage', 'text_only'] as const),
-      questions: arr(str()),
-    }),
+    ...routingTool,
     replay: 'safe',
     execute: async ({ intent, format, questions }, api) => {
       const r = db.bound(api.conversationId, scope);
@@ -155,7 +148,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
       hook(GenerationTask, {
         beforeRequest: ({ messages }, api) => {
           const r = db.bound(api.conversationId, scope),
-            marker = `ATOMS_RUN ${r.id}\n`;
+            marker = runPrompt(r.id, '');
           const index = messages.findLastIndex(
             (m) =>
               m.role === 'user' &&
@@ -266,7 +259,7 @@ export async function createWorker(db: Store) {
       const profile = db.policy(r);
       const settings = {
         model: { provider: 'openai', modelId: r.model },
-        instructions: instructions + '\nEnabled plugins: ' + profile.installed.join(', '),
+        instructions: agentInstructions(profile.installed),
         extensions: [
           core,
           ...Object.entries(addons)
@@ -287,11 +280,10 @@ export async function createWorker(db: Store) {
       if (r.conversationId === null) db.conversation(r.projectId, conversation.id, isolated);
       if (r.submissionId === null) await conversation.configure(settings, ctx);
       const files = db.uploads(r.id);
-      const prompt =
-        'ATOMS_RUN ' +
-        r.id +
-        '\n' +
-        db.envelope(r.projectId, r.baseId, r.id, r.prompt, files, profile.context);
+      const prompt = runPrompt(
+        r.id,
+        db.envelope(r.projectId, r.baseId, r.id, r.prompt, files, profile.context),
+      );
       const content: (TextContent | ImageContent)[] = [
         { type: 'text', text: prompt },
         ...files.flatMap((f) =>

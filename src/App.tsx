@@ -19,7 +19,13 @@ import type { Catalog, ModelChoice, Project } from '../shared/types.ts';
 import { api, errorText } from './api.ts';
 import { ControlRoom, pageNames, type ControlPage } from './ControlRoom.tsx';
 import { connectionState } from './connection.ts';
-import { defaultPreferences, type Preferences, type OutputMode, type Upload } from '../shared/workbench.ts';
+import {
+  defaultPreferences,
+  type ContextMeter,
+  type Preferences,
+  type OutputMode,
+  type Upload,
+} from '../shared/workbench.ts';
 import { Home, ProjectList } from './Home.tsx';
 import { Workspace } from './Workspace.tsx';
 
@@ -48,21 +54,25 @@ export default function App() {
     [connection, setConnection] = useState(connectionState);
   const creationKey = useRef<string | null>(null);
   const pending = useRef<{ signature: string; projectId: string; requestId: string } | null>(null);
+  const [initialContext, setInitialContext] = useState<ContextMeter>();
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const listing = useRef(false),
     prefRevision = useRef(0),
     retryBoot = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const refreshList = useCallback(() => {
+  const refreshList = useCallback((): void => {
     if (listing.current) return;
     listing.current = true;
     const rev = prefRevision.current;
     clearTimeout(retryBoot.current);
-    void api<{ projects: Project[]; catalog: Catalog; prefs: Preferences }>('/bootstrap')
+    void api<{ projects: Project[]; catalog: Catalog; prefs: Preferences; initialContext: ContextMeter }>(
+      '/bootstrap',
+    )
       .then((d) => {
         setProjects(d.projects);
         if (rev === prefRevision.current) {
           setCatalog(d.catalog);
           setPrefs(d.prefs);
+          setInitialContext(d.initialContext);
         }
         setNotice((n) => (n.includes('连接') ? '' : n));
         setWorkspaceReady(true);
@@ -73,12 +83,15 @@ export default function App() {
       })
       .finally(() => {
         listing.current = false;
+        if (rev !== prefRevision.current) refreshList();
       });
   }, []);
   const savePrefs = async (p: Preferences) => {
     const saved = await api<Preferences>('/settings', 'PUT', p);
     prefRevision.current++;
     setPrefs(saved);
+    setInitialContext(undefined);
+    refreshList();
     setCatalog((c) => ({ ...c, defaultId: saved.defaultModel }));
   };
   useEffect(() => {
@@ -303,6 +316,7 @@ export default function App() {
         )}
         {route === 'home' ? (
           <Home
+            initialContext={initialContext}
             projects={projects}
             prompt={prompt}
             setPrompt={changePrompt}

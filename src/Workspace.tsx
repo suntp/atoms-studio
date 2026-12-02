@@ -465,16 +465,8 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             files={files}
             setFiles={setFiles}
             documents={prefs.installed.includes('documents')}
-            meter={{
-              ...(detail?.context ?? {
-                used: 0,
-                lastInput: null,
-                lastOutput: null,
-                cached: 0,
-                estimated: true,
-              }),
-              max: prefs.models[choice === 'default' ? prefs.defaultModel : choice].context,
-            }}
+            meter={detail?.context}
+            contextMax={prefs.models[choice === 'default' ? catalog.defaultId : choice].context}
             onSubmit={() => void submit()}
           />
           {isHistory && (

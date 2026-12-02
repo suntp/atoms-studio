@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Home } from '../src/Home.tsx';
+import { Store } from '../server/store.ts';
+import { ProviderEvents } from '../server/provider-events.ts';
+import { providerModels } from '../server/config.ts';
+import { prepareRequest } from '../server/agent-request.ts';
+import { routingTool } from '../server/delivery.ts';
+import { agentInstructions, runPrompt } from '../server/prompt.ts';
+import { defaultPreferences, tokenLabel } from '../shared/workbench.ts';
+import { draftTextTokens } from '../shared/tokenizer.ts';
+import { projectContext, windowPercent } from '../shared/context.ts';
+
+const prompt = '生成一份介绍最近一年AI发展的分析报告';
+const input = {
+  prompt,
+  requestId: 'first',
+  baseId: null,
+  choice: 'default' as const,
+  model: 'gpt-6.2-sol' as const,
+};
+
+test('new-chat estimate counts the same initial instructions, plugin manifest and single tool as the SDK request', async (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  new ProviderEvents(db);
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, '测试'),
+    prefs = defaultPreferences();
+  const home = db.contextMeter(null, prefs, prefs.defaultModel),
+    first = db.contextMeter(p.id, prefs, prefs.defaultModel);
+  assert.deepEqual(first, home);
+  const noop = () => {};
+  const html = renderToStaticMarkup(createElement(Home, {
+    initialContext: home, projects: [], prefs, files: [], setFiles: noop, catalog: {defaultId: input.model,available:[input.model]},
+    choice:'default',setChoice:noop,outputMode:'auto',setOutputMode:noop,prompt:'',setPrompt:noop,
+    busy:false,open:noop,submit:noop,focusTick:0,
+  }));
+  assert.ok(html.match(/aria-label="会话上下文"[^]*?<\/button>/)?.[0].includes(tokenLabel(home.used) + ' / 400K'));
+  assert.equal(home.lastInput, null);
+  const cost = { text: draftTextTokens(prompt, []), images: 0 },
+    projected = projectContext(home.next!, input.model, home.max, cost);
+  assert.ok(
+    home.used > 1000 &&
+      projected.setup.system > 900 &&
+      projected.setup.tools > 50 &&
+      projected.setup.plugins > 0,
+  );
+  assert.equal(projected.setup.pluginCount, prefs.installed.length);
+  assert.deepEqual(projected.setup.toolNames, ['chooseDeliverable']);
+  assert.equal(projected.used, home.used + cost.text);
+  assert.equal(windowPercent(projected.used, 400000).used, '0.3%');
+  const id = db.admit(owner, p.id, input),
+    r = db.pending()[0];
+  assert.equal(db.contextMeter(p.id, prefs, input.model).used, projected.used);
+  const originalText = runPrompt(id, db.envelope(p.id, null, id, prompt, [], home.max));
+  const model = providerModels.getModel('openai', input.model)!;
+  let measured = 0;
+  await providerModels
+    .streamSimple(
+      model,
+      {
+        messages: [
+          {
+            role: 'system',
+            content: '',
+            sections: {
+              instructions: '<instructions>\n' + agentInstructions(prefs.installed) + '\n</instructions>',
+            },
+            toolsAdded: [
+              routingTool,
+              {
+                name: 'otherPhase',
+                description: 'Not offered in routing',
+                parameters: { type: 'object', properties: {} },
+              },
+            ],
+            timestamp: 1,
+          },
+          { role: 'user', content: [{ type: 'text', text: originalText }], timestamp: 2 },
+        ],
+      },
+      {
+        apiKey: 'sk-offline-context-fixture',
+        reasoning: 'high',
+        onPayload: (raw) => {
+          const { body } = prepareRequest(db, r, raw as Record<string, unknown>);
+          assert.deepEqual(
+            (body.tools as { name: string }[]).map((x) => x.name),
+            ['chooseDeliverable'],
+          );
+          measured = db.contextMeter(p.id, prefs, input.model).used;
+          throw Error('offline transport fixture');
+        },
+        fetch: async () => {
+          throw Error('unexpected network');
+        },
+      },
+    )
+    .result();
+  assert.ok(
+    measured > 0 && Math.abs(measured - projected.used) <= 10,
+    'preview and wire differ: ' + projected.used + ' / ' + measured,
+  );
+  db.settleAttempt(r, r.model, { input: 1100, cacheRead: 150, cacheWrite: 0, output: 15 }, false);
+  const active = db.contextMeter(p.id, prefs, r.model);
+  assert.equal(active.used, 1265);
+  assert.equal(active.lastInput, 1250);
+  assert.equal(active.cached, 150);
+  assert.equal(active.next, undefined);
+  db.answer(r, '继续讨论。');
+  db.drain(id);
+  const next = db.contextMeter(p.id, prefs, r.model);
+  assert.equal(next.lastInput, 1250);
+  assert.equal(next.next!.recentTurns.length, 1);
+  assert.ok(next.used > home.used);
+  db.admit(owner, p.id, { ...input, requestId: 'second' });
+  const second = db.pending()[0];
+  db.reserve(second, 500, true);
+  const pending = db.contextMeter(p.id, prefs, r.model);
+  assert.equal(pending.used, 500);
+  assert.equal(pending.lastInput, 1250);
+  assert.equal(pending.cached, 150);
+});
+
+test('draft sizing uses text and image inputs, frozen history limits, and the current enabled plugins', (t) => {
+  const db = new Store(':memory:');
+  t.after(() => db.close());
+  const prefs = defaultPreferences(),
+    meter = db.contextMeter(null, prefs, prefs.defaultModel);
+  const noPlugins = db.contextMeter(null, { ...prefs, installed: [] }, prefs.defaultModel);
+  assert.equal(noPlugins.next!.setup[prefs.defaultModel].pluginCount, 0);
+  assert.ok(noPlugins.used < meter.used);
+  const code = 'const 名称 = "📚";\n'.repeat(15);
+  const text = draftTextTokens(code, [{ name: '摘要.txt', text: '资料'.repeat(40) }]);
+  assert.ok(text > draftTextTokens(code, []));
+  const next = { ...meter.next!, recentTurns: [900, 800, 700] };
+  const estimate = projectContext(next, input.model, 8192, { text, images: 0 });
+  assert.equal(estimate.turns, 3);
+  const large = projectContext(next, input.model, 8192, { text: 3100, images: 1 });
+  assert.equal(large.turns, 0);
+  assert.equal(large.draftTokens, 5300);
+  assert.equal(windowPercent(1, 400000).used, '<0.1%');
+});

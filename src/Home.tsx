@@ -1,4 +1,4 @@
-import type { OutputMode, Preferences, Upload } from '../shared/workbench.ts';
+import type { ContextMeter, OutputMode, Preferences, Upload } from '../shared/workbench.ts';
 import { useState } from 'react';
 import {
   ArrowRight,
@@ -175,6 +175,7 @@ export function ProjectList({
   );
 }
 type HomeProps = {
+  initialContext?: ContextMeter;
   outputMode: OutputMode;
   setOutputMode: (mode: OutputMode) => void;
   projects: Project[];
@@ -192,6 +193,7 @@ type HomeProps = {
   focusTick: number;
 };
 export function Home({
+  initialContext,
   projects,
   prefs,
   files,
@@ -235,14 +237,8 @@ export function Home({
           files={files}
           setFiles={setFiles}
           documents={prefs.installed.includes('documents')}
-          meter={{
-            used: 0,
-            max: prefs.models[choice === 'default' ? prefs.defaultModel : choice].context,
-            estimated: true,
-            lastInput: null,
-            lastOutput: null,
-            cached: 0,
-          }}
+          meter={initialContext}
+          contextMax={prefs.models[choice === 'default' ? catalog.defaultId : choice].context}
         />
       </section>
       <section className="examples">

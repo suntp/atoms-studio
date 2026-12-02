@@ -84,6 +84,7 @@ app.get('/api/bootstrap', (req, res) => {
     projects: db.projects(owner),
     catalog: { ...catalog(), defaultId: prefs.defaultModel },
     prefs,
+    initialContext: db.contextMeter(null, prefs, prefs.defaultModel),
   });
 });
 app.get('/api/settings', (req, res) => res.json(db.workspace.preferences(visitor(req, res))));
@@ -167,7 +168,7 @@ app.get('/api/runs/:id/stream', (req, res) => {
     if (run.revision !== last || terminal(run.status)) {
       last = run.revision;
       res.write(
-        `id: ${last}\nevent: snapshot\ndata: ${JSON.stringify({ ...run, context: db.contextMeter(run.projectId, db.workspace.preferences(owner).models[run.model].context) })}\n\n`,
+        `id: ${last}\nevent: snapshot\ndata: ${JSON.stringify({ ...run, context: db.contextMeter(run.projectId, db.workspace.preferences(owner), run.model) })}\n\n`,
       );
     }
     if (terminal(run.status)) res.end();

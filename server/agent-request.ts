@@ -1,9 +1,9 @@
 import { config } from './config.ts';
-import { classifyInstructions, reportingWindow } from './delivery.ts';
+import { classifyInstructions, reportingWindow, routingTool } from './delivery.ts';
 import { searchMode } from './prompt.ts';
 import { reportReferences } from './reports.ts';
 import { type Store, type Work } from './store.ts';
-import { payloadTokens } from './tokens.ts';
+import { measureModelInput, payloadTokens } from './tokens.ts';
 
 type Tool = { type: string; name?: string };
 type Option = 'auto' | 'required' | { type: 'function'; name: string } | { type: 'web_search' };
@@ -33,7 +33,7 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
   };
 
   if (kind === 'pending') {
-    force('chooseDeliverable');
+    force(routingTool.name);
     purpose = 'route';
     label = '判断本轮交付形式';
     instruction = classifyInstructions;
@@ -128,15 +128,13 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
       ]),
     ];
   }
-  const systemInput = Array.isArray(body.input)
-    ? body.input.filter((x) => x && ['system', 'developer'].includes(x.role))
-    : [];
+  const input = measureModelInput(body);
   db.reserve(
     r,
     payloadTokens(body),
     web,
-    payloadTokens({ ...body, input: systemInput }),
-    delivery ? { purpose, label, output: limit } : undefined,
+    input.setup,
+    delivery ? { purpose, label, output: limit, meterInput: input.total } : undefined,
   );
   return { body, liveText, sourceLimit };
 }

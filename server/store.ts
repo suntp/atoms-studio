@@ -5,10 +5,19 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { WorkspaceData, uploadsOf } from './workspace-data.ts';
 import { countText } from './tokens.ts';
-import { instructions } from './prompt.ts';
+import { envelopeBody, historyBudget, projectContext, type NextContext } from '../shared/context.ts';
+import { draftTextTokens, emptyBodyTokens } from '../shared/tokenizer.ts';
+import { routingSetups } from './routing-context.ts';
 import { newDelivery, type Delivery } from './delivery.ts';
-import type { Profile, LinkSource, Question, Upload, ContextMeter } from '../shared/workbench.ts';
-import { defaultPreferences } from '../shared/workbench.ts';
+import type {
+  Profile,
+  Preferences,
+  LinkSource,
+  Question,
+  Upload,
+  ContextMeter,
+} from '../shared/workbench.ts';
+import { defaultPreferences, maxWindow } from '../shared/workbench.ts';
 import { config, prices, PublicError } from './config.ts';
 import { artifactHash, stateJson } from './validation.ts';
 import type {
@@ -86,7 +95,7 @@ type UsageCounts = { input: number; output: number; cacheRead: number; cacheWrit
 export class Store {
   private db: DatabaseSync;
   readonly workspace: WorkspaceData;
-  private readonly meterCache = new Map<string, { key: string; used: number }>();
+  private readonly meterCache = new Map<string, { key: string; plan: Omit<NextContext, 'setup'> }>();
   readonly events = new EventEmitter();
   constructor(path?: string) {
     if (!path) mkdirSync(config.directory, { recursive: true, mode: 0o700 });
@@ -220,7 +229,7 @@ export class Store {
           'SELECT min(next_at) AS next FROM schedules WHERE project_id=? AND enabled=1',
           id,
         )?.next ?? null,
-      context: this.contextMeter(id, prefs.models[model].context),
+      context: this.contextMeter(id, prefs, model),
     };
   }
   run(visitor: string, id: string): Run {
@@ -467,7 +476,7 @@ export class Store {
     inputTokens: number,
     webEnabled = false,
     overhead = 0,
-    phase?: { purpose: string; label: string; output: number },
+    phase?: { purpose: string; label: string; output: number; meterInput?: number },
   ) {
     this.transaction(() => {
       if (r.status === 'succeeded' || r.status === 'failed')
@@ -520,7 +529,7 @@ export class Store {
         phase?.purpose ?? (retry ? 'retry' : r.invalid ? 'repair' : n ? 'continue' : 'generate'),
         reserved,
         now(),
-        inputTokens,
+        phase?.meterInput ?? inputTokens,
         overhead,
       );
       this.trace(
@@ -734,21 +743,34 @@ export class Store {
   uploads(id: string): Upload[] {
     return JSON.parse(this.one<{ v: string }>('SELECT uploads_json AS v FROM runs WHERE id=?', id)!.v);
   }
-  memory(project: string, exclude: string, limit: number) {
-    const rows = this.rows<{ user: string; assistant: string }>(
+  private recentMessages(project: string, exclude: string) {
+    return this.rows<{ user: string; assistant: string }>(
       "SELECT user_prompt AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
       project,
       exclude,
     );
+  }
+  memory(project: string, exclude: string, limit: number) {
     const result: { user: string; assistant: string }[] = [];
     let used = 0;
-    for (const row of rows) {
-      const n = countText(JSON.stringify(row));
-      if (used + n > limit) break;
+    for (const row of this.recentMessages(project, exclude)) {
+      used += countText(JSON.stringify(row));
+      if (used > limit) break;
       result.unshift(row);
-      used += n;
     }
     return result;
+  }
+  private envelopeBase(project: string, baseId: string | null) {
+    const base = baseId
+      ? this.one<{ title: string; requirements_json: string }>(
+          'SELECT title,requirements_json FROM versions WHERE project_id=? AND id=?',
+          project,
+          baseId,
+        )
+      : null;
+    return base
+      ? { title: base.title, requirements: (JSON.parse(base.requirements_json) as string[]).slice(-4) }
+      : null;
   }
   envelope(
     project: string,
@@ -758,73 +780,106 @@ export class Store {
     files: Upload[],
     max: number,
   ) {
-    const base = baseId
-      ? this.one<{ title: string; requirements_json: string }>(
-          'SELECT title,requirements_json FROM versions WHERE project_id=? AND id=?',
-          project,
-          baseId,
-        )
-      : null;
-    const body = {
-      base: base
-        ? { title: base.title, requirements: JSON.parse(base.requirements_json).slice(-4) }
-        : null,
+    const body = envelopeBody(
+      this.envelopeBase(project, baseId),
       request,
-      attachments: files.map((f) => ({ name: f.name, text: f.text })),
-    };
-    const available = Math.max(
-      0,
-      Math.min(
-        Math.floor(max * 0.65),
-        max - countText(JSON.stringify(body)) - files.filter((f) => f.image).length * 2200 - 3500,
-      ),
+      files.map((f) => ({ name: f.name, text: f.text })),
+    );
+    const available = historyBudget(
+      max,
+      countText(JSON.stringify(body)),
+      files.filter((f) => f.image).length,
     );
     return JSON.stringify({ ...body, recentConversation: this.memory(project, exclude, available) });
   }
-  contextMeter(project: string, max: number): ContextMeter {
-    const last = this.one<{
-      u: string | null;
-      estimate: number;
-      overhead: number;
-      drained: number;
-      id: string;
-    }>(
-      `SELECT a.usage_json AS u,a.input_estimate AS estimate,a.overhead,r.drained,r.id FROM run_attempts a JOIN runs r ON r.id=a.run_id WHERE r.project_id=? ORDER BY a.started_at DESC,a.attempt_no DESC LIMIT 1`,
+  private nextProjectContext(project: string): Omit<NextContext, 'setup'> {
+    const head = this.one<{ base: string | null; completed: string | null }>(
+      "SELECT current_version_id AS base,(SELECT id FROM runs WHERE project_id=p.id AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 1) AS completed FROM projects p WHERE p.id=?",
       project,
     );
-    const u = last?.u ? (JSON.parse(last.u) as UsageCounts) : null,
-      input = u ? u.input + u.cacheRead + u.cacheWrite : null;
-    if (last && !last.drained)
-      return {
-        max,
-        used: u ? input! + u.output : last.estimate,
-        lastInput: input,
-        lastOutput: u?.output ?? null,
-        cached: u?.cacheRead ?? 0,
-        estimated: !u,
-      };
-    const base =
-      this.one<{ id: string | null }>(
-        'SELECT current_version_id AS id FROM projects WHERE id=?',
-        project,
-      )?.id ?? null;
-    const key = [last?.id, base, max].join(':'),
-      cached = this.meterCache.get(project);
-    let used = cached?.used ?? 0;
-    if (cached?.key !== key) {
-      const overhead = last?.overhead || countText(instructions) + 600;
-      used = overhead + countText(this.envelope(project, base, '', '', [], max)) + 25;
-      if (this.meterCache.size >= 128) this.meterCache.delete(this.meterCache.keys().next().value!);
-      this.meterCache.set(project, { key, used });
+    const base = head?.base ?? null,
+      key = JSON.stringify([base, head?.completed]);
+    const cached = this.meterCache.get(project);
+    if (cached?.key === key) return cached.plan;
+    const size = countText(JSON.stringify(envelopeBody(this.envelopeBase(project, base), '', [])));
+    const recentTurns: number[] = [];
+    let retained = 0;
+    for (const row of this.recentMessages(project, '')) {
+      const n = countText(JSON.stringify(row));
+      retained += n;
+      if (retained > historyBudget(maxWindow, size, 0)) break;
+      recentTurns.push(n);
     }
-    return {
-      max,
-      used,
-      lastInput: input,
+    const plan = { project: Math.max(0, size - emptyBodyTokens), emptyBodyTokens: size, recentTurns };
+    if (this.meterCache.size >= 128) this.meterCache.delete(this.meterCache.keys().next().value!);
+    this.meterCache.set(project, { key, plan });
+    return plan;
+  }
+  contextMeter(project: string | null, prefs: Preferences, model: ModelId): ContextMeter {
+    const max = prefs.models[model].context;
+    const latest = project
+      ? this.one<{
+          id: string;
+          usage: string | null;
+          estimate: number | null;
+          drained: number;
+          purpose: string | null;
+          profile: string | null;
+          model: ModelId;
+        }>(
+          `SELECT r.id,a.usage_json AS usage,a.input_estimate AS estimate,r.drained,a.purpose,r.profile_json AS profile,r.resolved_model AS model
+       FROM runs r LEFT JOIN run_attempts a ON a.run_id=r.id AND a.attempt_no=(SELECT MAX(x.attempt_no) FROM run_attempts x WHERE x.run_id=r.id)
+       WHERE r.project_id=? ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`,
+          project,
+        )
+      : undefined;
+    const measured =
+      latest?.usage ??
+      (latest &&
+        this.one<{ usage: string }>(
+          `SELECT a.usage_json AS usage FROM run_attempts a JOIN runs r ON r.id=a.run_id
+       WHERE r.project_id=? AND a.usage_json IS NOT NULL ORDER BY r.created_at DESC,r.rowid DESC,a.attempt_no DESC LIMIT 1`,
+          project,
+        )?.usage);
+    const u: UsageCounts | null = measured ? JSON.parse(measured) : null;
+    const actual = {
+      lastInput: u ? u.input + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) : null,
       lastOutput: u?.output ?? null,
       cached: u?.cacheRead ?? 0,
-      estimated: true,
     };
+    if (latest && !latest.drained && project) {
+      const frozen: Profile = latest.profile
+        ? JSON.parse(latest.profile)
+        : { ...prefs.models[latest.model], installed: prefs.installed };
+      if (latest.estimate === null) {
+        const prompt = this.one<{ prompt: string }>(
+          'SELECT user_prompt AS prompt FROM runs WHERE id=?',
+          latest.id,
+        )!.prompt;
+        const files = this.uploads(latest.id),
+          plan = { setup: routingSetups(frozen.installed), ...this.nextProjectContext(project) };
+        const used = projectContext(plan, latest.model, frozen.context, {
+          text: draftTextTokens(
+            prompt,
+            files.map((f) => ({ name: f.name, text: f.text })),
+          ),
+          images: files.filter((f) => f.image).length,
+        }).used;
+        return { ...actual, stage: 'queued', max: frozen.context, used, estimated: true };
+      }
+      return {
+        ...actual,
+        stage: latest.purpose ?? 'continue',
+        max: frozen.context,
+        used: latest.usage ? actual.lastInput! + (actual.lastOutput ?? 0) : latest.estimate,
+        estimated: !latest.usage,
+      };
+    }
+    const next = {
+      setup: routingSetups(prefs.installed),
+      ...(project ? this.nextProjectContext(project) : { project: 0, emptyBodyTokens, recentTurns: [] }),
+    };
+    return { ...actual, next, max, used: projectContext(next, model, max).used, estimated: true };
   }
   live(id: string, answer: string, summary: string, sources: LinkSource[]) {
     const result = this.exec(

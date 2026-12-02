@@ -1,4 +1,5 @@
 import type { ModelId } from './types.ts';
+import type { NextContext } from './context.ts';
 
 export type OutputMode = 'auto' | 'page' | 'text';
 export const modelIds: ModelId[] = ['gpt-6.2-sol', 'gpt-6.2-astra'];
@@ -125,6 +126,8 @@ export type UsageReport = {
   }[];
 };
 export type ContextMeter = {
+  next?: NextContext;
+  stage?: string;
   used: number;
   max: number;
   lastInput: number | null;

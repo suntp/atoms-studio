@@ -2,14 +2,9 @@ import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUp, Check, ChevronDown, Cpu, LoaderCircle, Paperclip, X } from 'lucide-react';
 import { MODEL_NAMES, type Catalog, type ModelChoice } from '../shared/types.ts';
-import {
-  defaultWindow,
-  tokenLabel,
-  type ContextMeter,
-  type OutputMode,
-  type Upload,
-} from '../shared/workbench.ts';
+import { type ContextMeter, type OutputMode, type Upload } from '../shared/workbench.ts';
 import { errorText } from './api.ts';
+import { ContextGauge } from './ContextGauge.tsx';
 
 type Props = {
   value: string;
@@ -24,6 +19,7 @@ type Props = {
   onSubmit: () => void;
   focusTick?: number;
   meter?: ContextMeter;
+  contextMax: number;
   files: Upload[];
   setFiles: (f: Upload[]) => void;
   documents: boolean;
@@ -41,13 +37,13 @@ export function Composer({
   onSubmit,
   focusTick = 0,
   meter,
+  contextMax,
   files,
   setFiles,
   documents,
 }: Props) {
   const [menu, setMenu] = useState(false),
     [position, setPosition] = useState({ left: 0, top: 0 }),
-    [tip, setTip] = useState(false),
     [processing, setProcessing] = useState(false),
     [error, setError] = useState('');
   const btn = useRef<HTMLButtonElement>(null),
@@ -116,12 +112,6 @@ export function Composer({
   }
   const ready =
     (!!value.trim() || files.length > 0) && !disabled && !processing && !!catalog.available.length;
-  const used =
-      (meter?.used ?? 0) +
-      Math.ceil(value.length / 2) +
-      files.reduce((n, f) => n + Math.ceil(f.text.length / 2) + (f.image ? 2200 : 0), 0),
-    max = meter?.max ?? defaultWindow,
-    pct = Math.min(100, Math.round((100 * used) / max));
   return (
     <form
       className={'composer ' + (compact ? 'composer-small' : '')}
@@ -218,41 +208,13 @@ export function Composer({
           )}
         </div>
         <div className="send-wrap">
-          <span className="ctx-wrap">
-            <button
-              type="button"
-              className="ctx-button"
-              aria-label="会话上下文"
-              aria-expanded={tip}
-              onClick={() => setTip(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setTip(false);
-              }}
-              onMouseEnter={() => setTip(true)}
-              onMouseLeave={() => setTip(false)}
-              onFocus={() => setTip(true)}
-              onBlur={() => setTip(false)}
-            >
-              <span
-                className="ctx-ring"
-                style={{ background: 'conic-gradient(#475bd4 ' + pct + '%,#dfe3ec 0)' }}
-              />
-              {tokenLabel(used)} / {tokenLabel(max)}
-            </button>
-            {tip && (
-              <span className="ctx-tip" role="tooltip">
-                <b>会话上下文窗口</b>
-                {pct}% 已用（剩余 {100 - pct}%）
-                <br />
-                已用约 {used.toLocaleString()}，共 {max.toLocaleString()} tokens
-                <small>
-                  计入保留的对话、系统工具和当前草稿。上次实际输入{' '}
-                  {meter?.lastInput?.toLocaleString() ?? '—'}，缓存 {meter?.cached.toLocaleString() ?? '—'}
-                  。
-                </small>
-              </span>
-            )}
-          </span>
+          <ContextGauge
+            meter={meter}
+            max={contextMax}
+            model={choice === 'default' ? catalog.defaultId : choice}
+            value={value}
+            files={files}
+          />
           <button
             type="submit"
             className="send-button"
