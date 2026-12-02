@@ -1,9 +1,11 @@
 import { useEffect, useId, useState } from 'react';
+import { useResolvedAppearance } from './AppearancePicker.tsx';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Run } from '../shared/types.ts';
 
 function Diagram({ code }: { code: string }) {
+  const appearance = useResolvedAppearance();
   const id = useId().replace(/[^a-zA-Z0-9]/g, ''),
     [url, setUrl] = useState(''),
     [error, setError] = useState('');
@@ -29,7 +31,7 @@ function Diagram({ code }: { code: string }) {
         maxTextSize: 12000,
         suppressErrorRendering: true,
         htmlLabels: false,
-        theme: 'neutral',
+        theme: appearance === 'dark' ? 'dark' : 'neutral',
       });
       const { svg } = await mermaid.render('atomsdiagram' + id, code);
       if (!active) return;
@@ -42,7 +44,7 @@ function Diagram({ code }: { code: string }) {
       active = false;
       if (blob) URL.revokeObjectURL(blob);
     };
-  }, [code, id]);
+  }, [code, id, appearance]);
   return (
     <figure className="diagram">
       {url ? <img src={url} alt="Mermaid 图表" /> : <small>{error || '正在绘制图表…'}</small>}

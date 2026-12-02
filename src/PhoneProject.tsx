@@ -156,6 +156,12 @@ export function PhoneProject({ id }: { id: string }) {
     request = useRef<{ text: string; key: string; base: string | null } | null>(null),
     refresh = useRef<() => void>(noop),
     alive = useRef(true);
+  const transcript = useRef<HTMLDivElement>(null),
+    follow = useRef(true);
+  useEffect(() => {
+    const el = transcript.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [turns, tab]);
   const reload = useCallback(() => refresh.current(), []);
   function forgetInvite() {
     secret.current = '';
@@ -355,37 +361,46 @@ export function PhoneProject({ id }: { id: string }) {
             <PhonePreview key={active.versionId ?? 'empty'} id={id} status={active} reload={reload} />
           ) : (
             <section className="phone-chat">
-              {!turns.length && <p>这里会显示本项目最近的对话。</p>}
-              {turns.map((r) => (
-                <article key={r.id}>
-                  <div className="phone-question">{r.prompt}</div>
-                  <small>
-                    {r.waiting
-                      ? '排队中'
-                      : r.finishedAt
-                        ? new Date(r.finishedAt).toLocaleTimeString()
-                        : r.progress}
-                  </small>
-                  {(r.reportBody || r.summary || r.liveText) && (
-                    <Answer
-                      text={r.reportBody || r.summary || r.liveText}
-                      diagrams
-                      streaming={!r.finishedAt}
-                    />
-                  )}
-                  {r.error && <p className="notice">{r.error}</p>}
-                  {r.question && active.permission === 'control' && (
-                    <div className="clarify-options">
-                      {r.question.options.map((x) => (
-                        <button key={x} disabled={posting} onClick={() => void send(x)}>
-                          {x}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <Sources sources={r.sources} />
-                </article>
-              ))}
+              <div
+                ref={transcript}
+                className="phone-turns"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
+              >
+                {!turns.length && <p>这里会显示本项目最近的对话。</p>}
+                {turns.map((r) => (
+                  <article key={r.id}>
+                    <div className="phone-question">{r.prompt}</div>
+                    <small>
+                      {r.waiting
+                        ? '排队中'
+                        : r.finishedAt
+                          ? new Date(r.finishedAt).toLocaleTimeString()
+                          : r.progress}
+                    </small>
+                    {(r.reportBody || r.summary || r.liveText) && (
+                      <Answer
+                        text={r.reportBody || r.summary || r.liveText}
+                        diagrams
+                        streaming={!r.finishedAt}
+                      />
+                    )}
+                    {r.error && <p className="notice">{r.error}</p>}
+                    {r.question && active.permission === 'control' && (
+                      <div className="clarify-options">
+                        {r.question.options.map((x) => (
+                          <button key={x} disabled={posting} onClick={() => void send(x)}>
+                            {x}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <Sources sources={r.sources} />
+                  </article>
+                ))}
+              </div>
               {active.permission === 'control' && (
                 <form
                   className="phone-compose"

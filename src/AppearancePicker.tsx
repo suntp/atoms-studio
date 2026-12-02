@@ -10,6 +10,11 @@ declare global {
     };
   }
 }
+const observeAppearance = (callback: () => void) => window.atomsAppearance.subscribe(callback);
+const resolvedAppearance = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+export function useResolvedAppearance() {
+  return useSyncExternalStore(observeAppearance, resolvedAppearance, () => 'light');
+}
 export function AppearancePicker() {
   const pref = window.atomsAppearance,
     mode = useSyncExternalStore(pref.subscribe, pref.get);

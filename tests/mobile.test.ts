@@ -22,6 +22,10 @@ test('pairing is one-use, confirmed on the owning desktop and scoped to its proj
     i = invite();
   m.issue(desktop, project, i.id, i.secret);
   assert.equal(m.issue(desktop, project, i.id, i.secret).pair?.id, i.id);
+  assert.throws(() => m.issue(desktop, project, i.id, invite().secret), status(409));
+  const another = invite();
+  assert.throws(() => m.issue(desktop, project, another.id, another.secret), status(409));
+  assert.throws(() => m.claim(desktop, i.id, i.secret), status(409));
   assert.throws(() => m.desktop(other, project), status(404));
   assert.throws(() => m.claim(other, i.id, invite().secret), status(403));
   const claimed = m.claim(phone, i.id, i.secret);
@@ -32,6 +36,8 @@ test('pairing is one-use, confirmed on the owning desktop and scoped to its proj
   assert.throws(() => m.approve(desktop, project, i.id, 'incorrect', 'view'), status(409));
   m.approve(desktop, project, i.id, claimed.code, 'view');
   assert.equal(m.granted(phone, i.id).project, project);
+  assert.throws(() => m.approve(desktop, project, i.id, claimed.code, 'control'), status(409));
+  assert.throws(() => m.granted(other, i.id), status(403));
   assert.throws(() => m.granted(phone, i.id, true), status(403));
   assert.throws(() => db.project(phone, project), status(404));
   m.revoke(desktop, project, i.id);
@@ -96,7 +102,7 @@ test('authorised version verdict survives restart and revocation, observes revis
     r2 = db.pending()[0];
   db.commit(r2, db.stage(r2, { ...artifact, title: '第二版' }));
   db.drain(run2);
-  assert.throws(() => db.mobile.record(phone, i.id, { ...body, expectedRevision: 1 }), status(409));
+  assert.throws(() => db.mobile.record(phone, i.id, { ...body, expectedRevision: 0 }), status(409));
   assert.equal(db.mobile.desktop(owner, p).review, null);
   assert.deepEqual(db.mobile.desktop(owner, p, v).review, receipt);
   const secondProject = db.createProject(owner, '另一个项目');
@@ -145,4 +151,24 @@ test('appearance follows system changes and retains a manual override across bro
   assert.equal(b.theme(), 'light');
   b.controller.set('system');
   assert.equal(b.theme(), 'dark');
+});
+
+test('a phone retry uses the admitted message even after the desktop changes its model', (t) => {
+  const prior = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'local-unit-no-request';
+  const db = new Store(':memory:');
+  t.after(() => {
+    db.close();
+    if (prior === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prior;
+  });
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, '补充').id;
+  const message = { requestId: 'phone-follow-up', prompt: '追加', baseId: null, timeZone: 'UTC' };
+  const first = db.admitProjectMessage(owner, p, message);
+  assert.equal(first.fresh, true);
+  db.drain(first.runId);
+  db.admit(owner, p, { ...message, requestId: 'desktop', choice: 'gpt-6.2-astra', model: 'gpt-6.2-astra' });
+  assert.deepEqual(db.admitProjectMessage(owner, p, message), { runId: first.runId, fresh: false });
+  assert.equal(db.detail(owner, p).runs.length, 2);
 });

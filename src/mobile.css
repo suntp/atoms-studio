@@ -255,3 +255,35 @@
 .phone-preview .preview-host {
   height: 100%;
 }
+
+.phone-page:has(.phone-chat) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+.phone-page:has(.phone-chat) > .phone-header,
+.phone-page:has(.phone-chat) > .phone-tabs,
+.phone-page:has(.phone-chat) > .phone-project-heading {
+  flex-shrink: 0;
+}
+.phone-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.phone-turns {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.phone-compose {
+  position: static;
+  flex-shrink: 0;
+}

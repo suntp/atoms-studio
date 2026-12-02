@@ -6,39 +6,43 @@ import type { PhoneTurn } from '../shared/mobile.ts';
 export function registerMobile(
   app: Express,
   db: Store,
-  visitor: (q: Request, s: Response) => string,
+  visitor: (req: Request, res: Response) => string,
   wake: () => void,
 ) {
-  const m = db.mobile;
-  app.get('/api/projects/:p/mobile', (q, s) =>
-    s.json(
-      m.desktop(
-        visitor(q, s),
-        q.params.p,
-        typeof q.query.version === 'string' ? q.query.version : undefined,
+  const access = db.mobile;
+  app.get('/api/projects/:p/mobile', (req, res) =>
+    res.json(
+      access.desktop(
+        visitor(req, res),
+        req.params.p,
+        typeof req.query.version === 'string' ? req.query.version : undefined,
       ),
     ),
   );
-  app.post('/api/projects/:p/mobile', (q, s) =>
-    s
+  app.post('/api/projects/:p/mobile', (req, res) =>
+    res
       .status(201)
-      .json(db.transaction(() => m.issue(visitor(q, s), q.params.p, q.body?.requestId, q.body?.secret))),
+      .json(
+        db.transaction(() =>
+          access.issue(visitor(req, res), req.params.p, req.body?.requestId, req.body?.secret),
+        ),
+      ),
   );
-  app.put('/api/projects/:p/mobile/:id', (q, s) => {
-    const owner = visitor(q, s),
-      { p, id } = q.params;
-    if (q.body?.action === 'end') return s.json(m.revoke(owner, p, id));
-    if (q.body?.action !== 'approve') throw new PublicError(400, '未知配对操作。');
-    s.json(db.transaction(() => m.approve(owner, p, id, q.body.code, q.body.permission)));
+  app.put('/api/projects/:p/mobile/:id', (req, res) => {
+    const owner = visitor(req, res),
+      { p, id } = req.params;
+    if (req.body?.action === 'end') return res.json(access.revoke(owner, p, id));
+    if (req.body?.action !== 'approve') throw new PublicError(400, '未知配对操作。');
+    res.json(db.transaction(() => access.approve(owner, p, id, req.body.code, req.body.permission)));
   });
-  app.get('/api/mobile/:id', (q, s) => s.json(m.status(visitor(q, s), q.params.id)));
-  app.post('/api/mobile/:id/claim', (q, s) =>
-    s.json(db.transaction(() => m.claim(visitor(q, s), q.params.id, q.body?.secret))),
+  app.get('/api/mobile/:id', (req, res) => res.json(access.status(visitor(req, res), req.params.id)));
+  app.post('/api/mobile/:id/claim', (req, res) =>
+    res.json(db.transaction(() => access.claim(visitor(req, res), req.params.id, req.body?.secret))),
   );
-  app.get('/api/mobile/:id/turns', (q, s) => {
-    const g = m.granted(visitor(q, s), q.params.id);
+  app.get('/api/mobile/:id/turns', (req, res) => {
+    const grant = access.granted(visitor(req, res), req.params.id);
     const turns: PhoneTurn[] = db
-      .runHistory(g.owner, g.project)
+      .runHistory(grant.owner, grant.project)
       .items.slice(-12)
       .map((r) => ({
         id: r.id,
@@ -54,20 +58,20 @@ export function registerMobile(
         finishedAt: r.finishedAt,
         progress: r.trace.at(-1)?.label ?? '',
       }));
-    s.json(turns);
+    res.json(turns);
   });
-  app.get('/api/mobile/:id/preview', (q, s) => {
-    const g = m.granted(visitor(q, s), q.params.id);
-    if (!g.versionId) throw new PublicError(404, '项目还没有预览版本。');
-    const v = db.version(g.owner, g.versionId);
-    s.json({
+  app.get('/api/mobile/:id/preview', (req, res) => {
+    const grant = access.granted(visitor(req, res), req.params.id);
+    if (!grant.versionId) throw new PublicError(404, '项目还没有预览版本。');
+    const v = db.version(grant.owner, grant.versionId);
+    res.json({
       ...v,
       artifact: { ...v.artifact, source: { files: [], edits: v.artifact.source?.edits ?? [] } },
     });
   });
-  app.post('/api/mobile/:id/messages', (q, s) => {
-    const phone = visitor(q, s),
-      body = q.body ?? {};
+  app.post('/api/mobile/:id/messages', (req, res) => {
+    const phone = visitor(req, res),
+      body = req.body ?? {};
     if (
       !isUuid(body.requestId) ||
       typeof body.text !== 'string' ||
@@ -77,20 +81,20 @@ export function registerMobile(
     )
       throw new PublicError(400, '请填写 1–3000 字的消息。');
     const result = db.transaction(() => {
-      const g = m.granted(phone, q.params.id, true);
-      const { runId, fresh } = db.admitProjectMessage(g.owner, g.project, {
-        requestId: 'mobile:' + g.id + ':' + body.requestId,
+      const grant = access.granted(phone, req.params.id, true);
+      const { runId, fresh } = db.admitProjectMessage(grant.owner, grant.project, {
+        requestId: 'mobile:' + grant.id + ':' + body.requestId,
         baseId: body.baseId,
         prompt: body.text.trim(),
         timeZone: body.zone ?? 'UTC',
       });
-      if (fresh) m.touch(g.id);
+      if (fresh) access.touch(grant.id);
       return { runId };
     });
     wake();
-    s.status(202).json(result);
+    res.status(202).json(result);
   });
-  app.put('/api/mobile/:id/review', (q, s) =>
-    s.json(db.transaction(() => m.record(visitor(q, s), q.params.id, q.body ?? {}))),
+  app.put('/api/mobile/:id/review', (req, res) =>
+    res.json(db.transaction(() => access.record(visitor(req, res), req.params.id, req.body ?? {}))),
   );
 }
