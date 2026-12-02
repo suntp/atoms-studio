@@ -23,12 +23,20 @@ async function trial(browser, doc, input) {
     acceptDownloads: false,
   });
   try {
-    await context.route('**/*', (route) => route.abort());
     const page = await context.newPage();
     page.setDefaultTimeout(3500);
-    await page.setContent(
-      '<meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style>',
-    );
+    // A named top-level origin lets Chromium isolate the sandboxed srcdoc in its own site instance.
+    // This document is fulfilled in memory. Every other navigation and resource request is blocked.
+    const origin = 'https://atoms-preview.invalid/';
+    const wrapper =
+      '<meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style>';
+    await context.route('**/*', (route) => {
+      const r = route.request();
+      return r.url() === origin && r.isNavigationRequest() && r.frame() === page.mainFrame()
+        ? route.fulfill({ status: 200, contentType: 'text/html;charset=utf-8', body: wrapper })
+        : route.abort();
+    });
+    await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 3500 });
     await page.evaluate(
       ({ doc, initial }) => {
         const frame = document.createElement('iframe'),
