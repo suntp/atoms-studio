@@ -1,6 +1,6 @@
 import { config } from './config.ts';
 import { classifyInstructions, reportingWindow, routingTool } from './delivery.ts';
-import { searchMode } from './prompt.ts';
+import { pluginManifest, skillGuidance } from './prompt.ts';
 import { guidePrevious } from './report-editions.ts';
 import { reportReferences } from './reports.ts';
 import { type Store, type Work } from './store.ts';
@@ -13,7 +13,8 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
   const profile = db.policy(r),
     delivery = db.delivery(r),
     kind = delivery?.kind;
-  const search = searchMode(r.prompt, profile.installed.includes('search'));
+  const effectivePrompt = db.guidance.text(r);
+  const search = db.guidance.search(r, profile.installed.includes('search'));
   const functions = (Array.isArray(original.tools) ? original.tools : []) as Tool[];
   const standard = functions.filter(
     (t) =>
@@ -45,7 +46,7 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
   } else if (delivery && (kind === 'report' || kind === 'report_page')) {
     const passes = db.researchPasses(r.id);
     data.asOf = delivery.asOf;
-    data.reportingWindow = reportingWindow(r.prompt, delivery.asOf);
+    data.reportingWindow = reportingWindow(effectivePrompt, delivery.asOf);
     if (search !== 'disabled' && passes < 2) {
       if (!passes) sourceLimit = 12;
       purpose = 'research';
@@ -138,13 +139,17 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
       ]),
     ];
   }
-  const input = measureModelInput(body);
+  db.guidance.apply(r.id, body);
+  const input = measureModelInput(body, {
+    plugins: pluginManifest(profile.installed),
+    skills: skillGuidance(profile.skills),
+  });
   db.reserve(
     r,
     payloadTokens(body),
     web,
     input.setup,
-    delivery ? { purpose, label, output: limit, meterInput: input.total } : undefined,
+    delivery ? { purpose, label, output: limit, meterInput: input.total, parts: input.parts } : undefined,
   );
   return { body, liveText, sourceLimit };
 }

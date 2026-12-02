@@ -5,10 +5,17 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { Revisions } from './revisions.ts';
 import { ReportEditions } from './report-editions.ts';
+import { RunGuidance } from './guidance.ts';
 import { MobileAccess } from './mobile.ts';
 import { WorkspaceData, uploadsOf } from './workspace-data.ts';
 import { countText } from './tokens.ts';
-import { envelopeBody, historyBudget, projectContext, type NextContext } from '../shared/context.ts';
+import {
+  envelopeBody,
+  historyBudget,
+  projectContext,
+  reconcileParts,
+  type NextContext,
+} from '../shared/context.ts';
 import { draftTextTokens, emptyBodyTokens } from '../shared/tokenizer.ts';
 import { routingSetups } from './routing-context.ts';
 import { newDelivery, type Delivery } from './delivery.ts';
@@ -106,6 +113,8 @@ export class Store {
   readonly mobile: MobileAccess;
   readonly revisions: Revisions;
   readonly editions: ReportEditions;
+  readonly guidance: RunGuidance;
+  private readonly cacheRates = new Map<string, number | null>();
   private readonly meterCache = new Map<
     string,
     { key: string; window: number; plan: Omit<NextContext, 'setup'> }
@@ -118,6 +127,7 @@ export class Store {
     this.mobile = new MobileAccess(this.db);
     this.revisions = new Revisions(this.db);
     this.editions = new ReportEditions(this.db);
+    this.guidance = new RunGuidance(this.db);
     this.events.setMaxListeners(0);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
     if (!this.one<{ user_version: number }>('PRAGMA user_version')?.user_version) {
@@ -159,6 +169,11 @@ export class Store {
       this.transaction(() => {
         this.db.exec(readFileSync(new URL('./migrate-v7.sql', import.meta.url), 'utf8'));
         this.db.exec('PRAGMA user_version=7');
+      });
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 7)
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v8.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=8');
       });
   }
   close() {
@@ -257,7 +272,13 @@ export class Store {
     const more = rows.length > 32;
     if (more) rows.pop();
     return {
-      items: rows.map((r) => ({ ...fromRow(r), agent: this.revisions.agent(r.id) })).reverse(),
+      items: rows
+        .map((r) => ({
+          ...fromRow(r),
+          guidance: this.guidance.notes(r.id),
+          agent: this.revisions.agent(r.id),
+        }))
+        .reverse(),
       next: more ? rows.at(-1)!.id : null,
     };
   }
@@ -307,7 +328,7 @@ export class Store {
       id,
     );
     if (!r) throw new PublicError(404, '找不到这次生成。');
-    return { ...fromRow(r), agent: this.revisions.agent(r.id) };
+    return { ...fromRow(r), guidance: this.guidance.notes(r.id), agent: this.revisions.agent(r.id) };
   }
   version(visitor: string, id: string): VersionDetail {
     const v = this.one<
@@ -477,14 +498,6 @@ export class Store {
       if (occupied && !input.enqueue) throw new PublicError(409, '项目正在生成，请稍候。');
       if (this.count('SELECT COUNT(*) n FROM runs WHERE drained=0') >= 10)
         throw new PublicError(429, '工作台排队中，请稍后重试。');
-      if (
-        this.count(
-          'SELECT COUNT(*) n FROM runs r JOIN projects p ON p.id=r.project_id WHERE p.visitor_id=? AND r.manual=0 AND r.created_at>=?',
-          visitor,
-          dayStart(),
-        ) >= 16
-      )
-        throw new PublicError(429, '今日生成次数已用完。');
       const id = randomUUID(),
         at = now();
       const prefs = this.workspace.preferences(visitor),
@@ -495,13 +508,7 @@ export class Store {
         };
       if (uploads.length && !profile.installed.includes('documents'))
         throw new PublicError(409, '请先启用附件解析插件。');
-      if (
-        uploads.length &&
-        this.count('SELECT COALESCE(SUM(length(uploads_json)),0) n FROM runs WHERE project_id=?', projectId) +
-          encoded.length >
-          16_000_000
-      )
-        throw new PublicError(413, '会话附件空间已满。');
+      if (uploads.length) this.checkUploadSpace(projectId, encoded.length);
       if (!occupied)
         for (const file of uploads) if (file.text) this.workspace.write(projectId, file.name, file.text);
       this.exec(
@@ -530,6 +537,17 @@ export class Store {
       this.exec('UPDATE projects SET updated_at=?,model_choice=? WHERE id=?', at, input.choice, projectId);
       return id;
     });
+  }
+  checkUploadSpace(project: string, extra: number) {
+    if (
+      this.count(
+        'SELECT COALESCE(SUM(length(uploads_json)),0) n FROM project_uploads WHERE project_id=?',
+        project,
+      ) +
+        extra >
+      16_000_000
+    )
+      throw new PublicError(413, '会话附件空间已满。');
   }
   pending() {
     return this.rows<Work>(
@@ -630,6 +648,7 @@ export class Store {
     return r.deliveryJson ? (JSON.parse(r.deliveryJson) as Delivery) : null;
   }
   chooseDelivery(r: Work, delivery: Delivery) {
+    this.guidance.requireCurrent(r.id);
     const changed = this.exec(
       "UPDATE runs SET delivery_json=? WHERE id=? AND json_extract(delivery_json,'$.kind')='pending'",
       JSON.stringify(delivery),
@@ -658,7 +677,8 @@ export class Store {
   }
   researchPasses(id: string) {
     return this.count(
-      "SELECT COUNT(*) n FROM run_attempts WHERE run_id=? AND purpose='research' AND outcome='ok'",
+      "SELECT COUNT(*) n FROM run_attempts WHERE run_id=? AND purpose='research' AND outcome='ok' AND attempt_no>=COALESCE((SELECT MAX(first_attempt) FROM run_guidance WHERE run_id=?),0)",
+      id,
       id,
     );
   }
@@ -667,7 +687,13 @@ export class Store {
     inputTokens: number,
     webEnabled = false,
     overhead = 0,
-    phase?: { purpose: string; label: string; output: number; meterInput?: number },
+    phase?: {
+      purpose: string;
+      label: string;
+      output: number;
+      meterInput?: number;
+      parts?: import('../shared/context.ts').ContextParts;
+    },
   ) {
     this.transaction(() => {
       if (r.status === 'succeeded' || r.status === 'failed') throw new PublicError(409, '该次运行已结束。');
@@ -705,13 +731,13 @@ export class Store {
         'SELECT visitor_id AS id FROM projects WHERE id=?',
         r.projectId,
       )!.id;
-      if (
-        this.count(usage, dayStart()) + reserved > config.dailyMicros ||
-        this.count(usage + ' AND p.visitor_id=?', dayStart(), visitor) + reserved > config.visitorMicros
-      )
-        throw new PublicError(429, '今日生成预算已用完，已有版本仍可使用。');
+      const day = dayStart();
+      if (this.count(usage + ' AND p.visitor_id=?', day, visitor) + reserved > config.visitorMicros)
+        throw new PublicError(429, '访客今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。');
+      if (this.count(usage, day) + reserved > config.dailyMicros)
+        throw new PublicError(429, '全站今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。');
       this.exec(
-        `INSERT INTO run_attempts(run_id,attempt_no,purpose,outcome,reserved_usd_micros,started_at,input_estimate,overhead) VALUES(?,?,?,'started',?,?,?,?)`,
+        `INSERT INTO run_attempts(run_id,attempt_no,purpose,outcome,reserved_usd_micros,started_at,input_estimate,overhead,composition_json) VALUES(?,?,?,'started',?,?,?,?,?)`,
         r.id,
         n + 1,
         phase?.purpose ?? (retry ? 'retry' : r.invalid ? 'repair' : n ? 'continue' : 'generate'),
@@ -719,6 +745,7 @@ export class Store {
         now(),
         phase?.meterInput ?? inputTokens,
         overhead,
+        phase?.parts ? JSON.stringify(phase.parts) : null,
       );
       this.trace(
         r.id,
@@ -728,6 +755,7 @@ export class Store {
           : (phase?.label ?? (r.invalid ? '根据诊断修订候选' : n ? '处理工具结果' : '模型正在处理请求')),
         r.invalid ? 'repairing' : 'generating',
       );
+      this.guidance.markSent(r.id, n + 1);
     });
   }
   settleAttempt(
@@ -739,6 +767,7 @@ export class Store {
     searches = 0,
     emptyMessageLimit = false,
   ) {
+    this.cacheRates.delete(r.projectId);
     const base = prices(r.model),
       input = usage.input + usage.cacheRead + usage.cacheWrite;
     const p = base.tiers?.filter((t) => input > t.inputTokensAbove).at(-1) ?? base;
@@ -775,6 +804,7 @@ export class Store {
     );
   }
   rejected(r: Work, callId: string, why: string[]) {
+    this.guidance.requireCurrent(r.id);
     return this.transaction(() => {
       const row = this.one<{ calls: string }>('SELECT rejected_calls AS calls FROM runs WHERE id=?', r.id)!;
       const calls = JSON.parse(row.calls) as string[];
@@ -788,6 +818,7 @@ export class Store {
     });
   }
   stage(r: Work, a: Artifact) {
+    this.guidance.requireCurrent(r.id);
     const hash = artifactHash(a);
     this.exec('INSERT OR IGNORE INTO run_candidates VALUES(?,?,?,?)', r.id, hash, JSON.stringify(a), now());
     this.trace(r.id, 'valid', '源码检查通过', 'validating');
@@ -803,6 +834,7 @@ export class Store {
         if (existing.source_hash !== hash) throw new PublicError(409, '本轮已经提交了另一份候选。');
         return existing.id;
       }
+      this.guidance.requireCurrent(r.id);
       const cand = this.one<{ artifact_json: string }>(
         'SELECT artifact_json FROM run_candidates WHERE run_id=? AND candidate_hash=?',
         r.id,
@@ -823,7 +855,7 @@ export class Store {
         r.projectId,
       );
       const prior = this.base(r)?.requirements ?? [];
-      const requirements = r.manual ? prior : [...prior, r.prompt].slice(-8);
+      const requirements = r.manual ? prior : [...prior, this.guidance.text(r)].slice(-8);
       this.exec(
         `INSERT INTO versions(id,project_id,run_id,version_no,parent_version_id,source_hash,title,html,css,js,requirements_json,created_at,source_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         id,
@@ -906,7 +938,11 @@ export class Store {
       : { ...defaultPreferences().models[r.model], installed: defaultPreferences().installed };
   }
   searched(id: string) {
-    return !!this.one('SELECT 1 FROM run_attempts WHERE run_id=? AND web_calls>0 LIMIT 1', id);
+    return !!this.one(
+      'SELECT 1 FROM run_attempts WHERE run_id=? AND web_calls>0 AND attempt_no>=COALESCE((SELECT MAX(first_attempt) FROM run_guidance WHERE run_id=?),0) LIMIT 1',
+      id,
+      id,
+    );
   }
   savedLive(id: string) {
     const row = this.one<{ s: string; links: string }>(
@@ -917,13 +953,13 @@ export class Store {
   }
   documentNames(project: string) {
     return this.rows<{ name: string }>(
-      "SELECT DISTINCT json_extract(f.value,'$.name') AS name FROM runs r,json_each(r.uploads_json) f WHERE project_id=? AND r.waiting=0 LIMIT 100",
+      "SELECT DISTINCT json_extract(f.value,'$.name') AS name FROM project_uploads r,json_each(r.uploads_json) f WHERE project_id=? AND r.waiting=0 LIMIT 100",
       project,
     ).map((x) => x.name);
   }
   document(project: string, name: string): Upload {
     const row = this.one<{ file: string }>(
-      "SELECT f.value AS file FROM runs r,json_each(r.uploads_json) f WHERE project_id=? AND r.waiting=0 AND json_extract(f.value,'$.name')=? ORDER BY r.created_at DESC LIMIT 1",
+      "SELECT f.value AS file FROM project_uploads r,json_each(r.uploads_json) f WHERE project_id=? AND r.waiting=0 AND json_extract(f.value,'$.name')=? ORDER BY r.at DESC,r.seq DESC LIMIT 1",
       project,
       name,
     );
@@ -931,12 +967,18 @@ export class Store {
     return JSON.parse(row.file);
   }
   uploads(id: string): Upload[] {
+    return this.rows<{ v: string }>(
+      'SELECT uploads_json AS v FROM project_uploads WHERE run_id=? ORDER BY seq',
+      id,
+    ).flatMap((row) => JSON.parse(row.v) as Upload[]);
+  }
+  originalUploads(id: string): Upload[] {
     return JSON.parse(this.one<{ v: string }>('SELECT uploads_json AS v FROM runs WHERE id=?', id)!.v);
   }
   private recentMessages(project: string, exclude: string) {
     return this.db
       .prepare(
-        "SELECT user_prompt AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND manual=0 AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
+        "SELECT user_prompt || COALESCE((SELECT char(10)||group_concat(g.prompt,char(10) ORDER BY g.id) FROM run_guidance g WHERE g.run_id=runs.id),'') AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND manual=0 AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
       )
       .iterate(project, exclude) as Iterable<{ user: string; assistant: string }>;
   }
@@ -1006,6 +1048,19 @@ export class Store {
     this.meterCache.set(project, { key, window, plan });
     return plan;
   }
+  private cacheRate(project: string | null) {
+    if (!project) return null;
+    if (this.cacheRates.has(project)) return this.cacheRates.get(project)!;
+    const row = this.one<{ rate: number | null }>(
+      `SELECT 1.0*SUM(COALESCE(json_extract(a.usage_json,'$.cacheRead'),0))/
+        NULLIF(SUM(COALESCE(json_extract(a.usage_json,'$.input'),0)+COALESCE(json_extract(a.usage_json,'$.cacheRead'),0)+COALESCE(json_extract(a.usage_json,'$.cacheWrite'),0)),0) AS rate
+        FROM run_attempts a JOIN runs r ON r.id=a.run_id WHERE r.project_id=? AND a.usage_json IS NOT NULL`,
+      project,
+    )!;
+    if (this.cacheRates.size >= 128) this.cacheRates.delete(this.cacheRates.keys().next().value!);
+    this.cacheRates.set(project, row.rate);
+    return row.rate;
+  }
   contextMeter(project: string | null, prefs: Preferences, model: ModelId): ContextMeter {
     const max = prefs.models[model].context;
     const latest = project
@@ -1013,12 +1068,14 @@ export class Store {
           id: string;
           usage: string | null;
           estimate: number | null;
+          composition: string | null;
+          kind: string | null;
           drained: number;
           purpose: string | null;
           profile: string | null;
           model: ModelId;
         }>(
-          `SELECT r.id,a.usage_json AS usage,a.input_estimate AS estimate,r.drained,a.purpose,r.profile_json AS profile,r.resolved_model AS model
+          `SELECT r.id,a.usage_json AS usage,a.input_estimate AS estimate,a.composition_json AS composition,json_extract(r.delivery_json,'$.kind') AS kind,r.drained,a.purpose,r.profile_json AS profile,r.resolved_model AS model
        FROM runs r LEFT JOIN run_attempts a ON a.run_id=r.id AND a.attempt_no=(SELECT MAX(x.attempt_no) FROM run_attempts x WHERE x.run_id=r.id)
        WHERE r.project_id=? AND r.waiting=0 ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`,
           project,
@@ -1034,6 +1091,7 @@ export class Store {
         )?.usage);
     const u: UsageCounts | null = measured ? JSON.parse(measured) : null;
     const actual = {
+      cacheRate: this.cacheRate(project),
       lastInput: u ? u.input + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) : null,
       lastOutput: u?.output ?? null,
       cached: u?.cacheRead ?? 0,
@@ -1043,6 +1101,15 @@ export class Store {
         ? JSON.parse(latest.profile)
         : { ...prefs.models[latest.model], installed: prefs.installed, skills: prefs.skills };
       if (latest.estimate === null) {
+        if (latest.kind !== 'pending' || this.revisions.ticket(latest.id))
+          return {
+            ...actual,
+            stage: 'queued',
+            max: frozen.context,
+            used: 0,
+            estimated: true,
+            awaitingMeasurement: true,
+          };
         const prompt = this.one<{ prompt: string }>(
           'SELECT user_prompt AS prompt FROM runs WHERE id=?',
           latest.id,
@@ -1052,18 +1119,32 @@ export class Store {
             setup: routingSetups(frozen.installed, frozen.skills),
             ...this.nextProjectContext(project, frozen.context),
           };
-        const used = projectContext(plan, latest.model, frozen.context, {
+        const projected = projectContext(plan, latest.model, frozen.context, {
           text: draftTextTokens(
-            prompt,
+            this.guidance.text({ id: latest.id, prompt }),
             files.map((f) => ({ name: f.name, text: f.text })),
           ),
           images: files.filter((f) => f.image).length,
-        }).used;
-        return { ...actual, stage: 'queued', max: frozen.context, used, estimated: true };
+        });
+        return {
+          ...actual,
+          stage: 'queued',
+          max: frozen.context,
+          used: projected.used,
+          parts: projected.parts,
+          estimated: true,
+        };
       }
       return {
         ...actual,
         stage: latest.purpose ?? 'continue',
+        parts: latest.composition
+          ? reconcileParts(
+              JSON.parse(latest.composition),
+              latest.usage ? actual.lastInput : null,
+              latest.usage ? (actual.lastOutput ?? 0) : 0,
+            )
+          : undefined,
         max: frozen.context,
         used: latest.usage ? actual.lastInput! + (actual.lastOutput ?? 0) : latest.estimate,
         estimated: !latest.usage,
@@ -1090,6 +1171,7 @@ export class Store {
     if (result.changes) this.events.emit(id);
   }
   answer(r: Work, text: string, question?: Question, report = false) {
+    this.guidance.requireCurrent(r.id);
     if (!text.trim()) return;
     const changed = this.exec(
       "UPDATE runs SET kind=?,status='succeeded',assistant_summary=?,live_text='',question_json=?,finished_at=?,revision=revision+1 WHERE id=? AND status NOT IN ('succeeded','failed')",

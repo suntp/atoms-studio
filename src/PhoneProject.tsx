@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, Eye, MessageCircle, Smartphone } from 'lucide-react';
+import { Check, Eye, MessageCircle, Smartphone } from 'lucide-react';
 import type { PhoneStatus, PhoneTurn, Verdict } from '../shared/mobile.ts';
+import { GuidanceMessages, MessageSend, useSendKeys } from './MessageSend.tsx';
+import type { SendMode } from '../shared/types.ts';
 import { AgentCard } from './RevisionCard.tsx';
 import type { PickedElement, RevisionInput } from '../shared/revision.ts';
 import type { StateSnapshot, VersionDetail } from '../shared/types.ts';
@@ -234,6 +236,8 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
   );
 }
 export function PhoneProject({ id }: { id: string }) {
+  const [sendMode, setSendMode] = useState<SendMode>('queue');
+  const sendKeys = useSendKeys();
   const base = '/mobile/' + id,
     [status, setStatus] = useState<PhoneStatus | null>(null),
     [ended, setEnded] = useState(''),
@@ -245,7 +249,13 @@ export function PhoneProject({ id }: { id: string }) {
     [posting, setPosting] = useState(false);
   const secret = useRef(location.hash.slice(1)),
     stamp = useRef(''),
-    request = useRef<{ text: string; key: string; base: string | null } | null>(null),
+    request = useRef<{
+      text: string;
+      key: string;
+      base: string | null;
+      mode: SendMode;
+      steer: string | null;
+    } | null>(null),
     refresh = useRef<() => void>(noop),
     alive = useRef(true);
   const transcript = useRef<HTMLDivElement>(null),
@@ -365,14 +375,21 @@ export function PhoneProject({ id }: { id: string }) {
     if (!text || posting || status?.phase !== 'active' || status.permission !== 'control') return;
     setPosting(true);
     setError('');
-    if (request.current?.text !== text)
-      request.current = { text, key: crypto.randomUUID(), base: status.versionId };
+    if (request.current?.text !== text || request.current.mode !== sendMode)
+      request.current = {
+        text,
+        key: crypto.randomUUID(),
+        base: status.versionId,
+        mode: sendMode,
+        steer: sendMode === 'immediate' ? status.activeId : null,
+      };
     const pending = request.current;
     try {
       await api(base + '/messages', 'POST', {
         text,
         requestId: pending.key,
         baseId: pending.base,
+        ...(pending.steer ? { steerRunId: pending.steer } : {}),
         zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       if (alive.current) {
@@ -382,6 +399,7 @@ export function PhoneProject({ id }: { id: string }) {
       }
     } catch (e) {
       if (alive.current) {
+        if (e instanceof ApiError && e.status === 409) request.current = null;
         setError(errorText(e));
         reload();
       }
@@ -463,6 +481,7 @@ export function PhoneProject({ id }: { id: string }) {
                 {turns.map((r) => (
                   <article key={r.id}>
                     <div className="phone-question">{r.agent ? r.agent.note : r.prompt}</div>
+                    <GuidanceMessages items={r.guidance} closed={!!r.finishedAt} />
                     {r.agent && <AgentCard agent={r.agent} status={r.status} error={r.error} />}
                     <small>
                       {r.waiting
@@ -502,6 +521,7 @@ export function PhoneProject({ id }: { id: string }) {
                 >
                   <textarea
                     aria-label="手机追加消息"
+                    {...sendKeys}
                     rows={2}
                     maxLength={3000}
                     disabled={posting}
@@ -509,10 +529,17 @@ export function PhoneProject({ id }: { id: string }) {
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder="补充需求，继续这个项目…"
                   />
-                  <button className="primary-action" disabled={posting || !draft.trim()}>
-                    <ArrowUp size={15} />
-                    {active.busy ? '加入队列' : '发送消息'}
-                  </button>
+                  <div className="phone-send-actions">
+                    <MessageSend
+                      phone
+                      busy={active.busy}
+                      ready={!posting && !!draft.trim()}
+                      mode={sendMode}
+                      change={setSendMode}
+                      posting={posting}
+                      label="发送消息"
+                    />
+                  </div>
                 </form>
               )}
             </section>

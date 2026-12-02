@@ -1,5 +1,5 @@
 import type { ModelId } from './types.ts';
-import type { NextContext } from './context.ts';
+import type { ContextParts, NextContext } from './context.ts';
 
 export type OutputMode = 'auto' | 'page' | 'text';
 export const modelIds: ModelId[] = ['gpt-6.2-sol', 'gpt-6.2-astra'];
@@ -114,6 +114,9 @@ export type UsageReport = {
   today: string;
   limit: number;
   remaining: number;
+  siteLimit: number;
+  visitorRemaining: number;
+  siteRemaining: number;
   days: DailyUsage[];
   requests: UsageRow[];
   models: {
@@ -129,6 +132,9 @@ export type UsageReport = {
 };
 export type ContextMeter = {
   next?: NextContext;
+  parts?: ContextParts;
+  awaitingMeasurement?: boolean;
+  cacheRate?: number | null;
   stage?: string;
   used: number;
   max: number;

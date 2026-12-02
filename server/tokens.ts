@@ -1,3 +1,4 @@
+import type { ContextParts } from '../shared/context.ts';
 import { countText } from '../shared/tokenizer.ts';
 import { imageTokenEstimate } from '../shared/context.ts';
 export { countText };
@@ -18,11 +19,16 @@ export function payloadTokens(body: unknown) {
 }
 // Count text blocks as the model sees them. Escaping transport JSON a second time would inflate
 // code snippets and histories containing quotes and newlines.
-export function measureModelInput(body: { instructions?: unknown; input?: unknown; tools?: unknown }) {
+export function measureModelInput(
+  body: { instructions?: unknown; input?: unknown; tools?: unknown },
+  sections?: { skills: string; plugins: string },
+) {
   const instructions = typeof body.instructions === 'string' ? countText(body.instructions) : 0;
   const tools = Array.isArray(body.tools) && body.tools.length ? countText(JSON.stringify(body.tools)) : 0;
   let setup = instructions + tools,
-    total = setup;
+    total = setup,
+    systemText = instructions,
+    messageText = 0;
   const input = Array.isArray(body.input) ? body.input : body.input == null ? [] : [body.input];
   for (const item of input) {
     let content = 0;
@@ -40,7 +46,24 @@ export function measureModelInput(body: { instructions?: unknown; input?: unknow
     });
     const tokens = countText(structure) + content;
     total += tokens;
-    if (item?.role === 'system' || item?.role === 'developer') setup += tokens;
+    if (item?.role === 'system' || item?.role === 'developer') {
+      setup += tokens;
+      systemText += content;
+    } else messageText += content;
   }
-  return { total, setup, tools };
+  const skills = Math.min(systemText, sections?.skills ? countText(sections.skills) : 0);
+  const plugins = Math.min(systemText - skills, sections?.plugins ? countText(sections.plugins) : 0);
+  const system = systemText - skills - plugins;
+  const isMcp = (tool: { type?: string }) => tool.type === 'mcp';
+  const mcpTools = Array.isArray(body.tools) ? body.tools.filter(isMcp) : [];
+  const mcp = mcpTools.length ? Math.min(tools, countText(JSON.stringify(mcpTools))) : 0;
+  const parts: ContextParts = {
+    tools: tools - mcp,
+    mcp,
+    skills,
+    system,
+    messages: messageText,
+    other: total - tools - skills - system - messageText,
+  };
+  return { total, setup, tools, parts };
 }

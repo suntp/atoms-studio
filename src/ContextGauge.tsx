@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   emptyDraft,
-  imageTokenEstimate,
+  type ContextParts,
   projectContext,
   windowPercent,
   type DraftCost,
@@ -69,20 +69,16 @@ function useDraftCost(value: string, files: Upload[], enabled: boolean) {
   return { cost: previous ?? emptyDraft, state: previous ? 'updating' : 'starting' } as const;
 }
 
-const phases: Record<string, string> = {
-  queued: '排队',
-  route: '交付判断',
-  research: '联网取证',
-  report: '撰写报告',
-  build: '构建网页',
-  continue: '模型处理',
-  generate: '生成',
-  repair: '修订',
-  retry: '重试',
-  compact: '压缩',
-};
-const number = (n: number) => n.toLocaleString('zh-CN');
-
+const categories: { key: keyof ContextParts; label: string; color: string }[] = [
+  { key: 'tools', label: '系统工具', color: '#479cff' },
+  { key: 'mcp', label: 'MCP 工具', color: '#4286d6' },
+  { key: 'skills', label: '技能', color: '#3878bb' },
+  { key: 'system', label: '系统提示词', color: '#34649a' },
+  { key: 'other', label: '其他', color: '#455e7a' },
+  { key: 'messages', label: '消息', color: '#36526f' },
+];
+const compactCount = (n: number) =>
+  n >= 10000 ? Number((n / 10000).toFixed(2)) + '万' : n.toLocaleString('zh-CN');
 export function ContextGauge({
   meter,
   max,
@@ -127,8 +123,15 @@ export function ContextGauge({
   const draft = useDraftCost(value, files, !!meter?.next);
   const limit = meter?.stage ? meter.max : max;
   const prediction = meter?.next ? projectContext(meter.next, model, limit, draft.cost) : null;
-  const used = meter?.next ? prediction?.used : meter?.used;
+  const used = meter?.awaitingMeasurement ? undefined : meter?.next ? prediction?.used : meter?.used;
   const percent = used === undefined ? null : windowPercent(used, limit);
+  const parts = prediction?.parts ?? meter?.parts;
+  const total = parts ? Object.values(parts).reduce((a, b) => a + b, 0) : 0;
+  const scope = meter?.stage
+    ? meter.estimated
+      ? '当前请求输入估算'
+      : '当前请求实报输入及输出'
+    : '下次请求输入估算';
   return (
     <span className="ctx-wrap">
       <button
@@ -152,7 +155,9 @@ export function ContextGauge({
       >
         <span
           className="ctx-ring"
-          style={{ background: 'conic-gradient(var(--accent-fill) ' + (percent?.pct ?? 0) + '%,var(--line) 0)' }}
+          style={{
+            background: 'conic-gradient(var(--accent-fill) ' + (percent?.pct ?? 0) + '%,var(--line) 0)',
+          }}
         />
         {used === undefined ? '…' : (draft.state === 'ready' ? '' : '≈') + tokenLabel(used)} /{' '}
         {tokenLabel(limit)}
@@ -160,79 +165,40 @@ export function ContextGauge({
       {tip &&
         createPortal(
           <span ref={popup} id={tooltipId} style={position} className="ctx-tip" role="tooltip">
-            <b>会话上下文窗口</b>
-            {percent && (
-              <span>
-                {percent.used} 已用（剩余 {percent.remaining}）<br />
+            <span className="ctx-heading">
+              <b>上下文容量</b>
+              <span title={scope + '，单位为 tokens'}>
+                {used === undefined
+                  ? '…'
+                  : (meter?.next || meter?.estimated ? '≈ ' : '') + compactCount(used)}{' '}
+                / {compactCount(limit)}
+                {percent ? '（' + percent.used + '）' : ''}
               </span>
-            )}
-            {used === undefined ? (
-              '正在获取上下文…'
-            ) : (
-              <span>
-                {meter?.next
-                  ? {
-                      ready: '下次请求输入估算',
-                      updating: '上次草稿估算 · 正在更新',
-                      starting: '基础上下文 · 草稿计算中',
-                      error: '基础上下文 · 草稿估算暂不可用',
-                    }[draft.state]
-                  : meter?.estimated
-                    ? '当前请求输入估算'
-                    : '当前调用实际输入及输出'}{' '}
-                {number(used)} / {number(limit)} tokens
-              </span>
-            )}
-            {prediction && (
-              <span className="ctx-breakdown">
-                <span>
-                  系统及交付判断指令 <em>{number(prediction.setup.system)}</em>
+            </span>
+            <span className="ctx-track" aria-hidden="true">
+              {categories.map((c) => (
+                <i
+                  key={c.key}
+                  style={{
+                    background: c.color,
+                    width: (total && percent ? (percent.pct * (parts?.[c.key] ?? 0)) / total : 0) + '%',
+                  }}
+                />
+              ))}
+              {!total && percent && <i style={{ background: '#455e7a', width: percent.pct + '%' }} />}
+            </span>
+            <span className="ctx-legend" aria-label="按已用上下文的估算占比">
+              {categories.map((c) => (
+                <span key={c.key} title={(parts?.[c.key] ?? 0).toLocaleString() + ' 个估算 tokens'}>
+                  <i style={{ background: c.color }} />
+                  {c.label}
+                  <em>{total && parts ? windowPercent(parts[c.key], total).used : '—'}</em>
                 </span>
-                <span>
-                  工具定义 · {prediction.setup.toolNames.join('、')}{' '}
-                  <em>{number(prediction.setup.tools)}</em>
-                </span>
-                <span>
-                  已启用插件清单（{prediction.setup.pluginCount} 项）{' '}
-                  <em>{number(prediction.setup.plugins)}</em>
-                </span>
-                {!!prediction.setup.skillCount && (
-                  <span>
-                    已启用技能（{prediction.setup.skillCount} 项）
-                    <em>{number(prediction.setup.skillTokens ?? 0)}</em>
-                  </span>
-                )}
-                <span>
-                  项目及保留对话（{prediction.turns} 轮） <em>{number(prediction.retained)}</em>
-                </span>
-                <span>
-                  草稿与附件 <em>{number(prediction.draftTokens)}</em>
-                </span>
-                <span>
-                  消息封装及运行标记 <em>{number(prediction.setup.framing)}</em>
-                </span>
-              </span>
-            )}
-            {prediction && (
-              <small>
-                首步使用交付判断工具。
-                {prediction.setup.skillCount ? '已计入启用技能的正文。' : '当前未启用自选技能。'}
-                {draft.cost.images ? '图片按每张约 ' + number(imageTokenEstimate) + ' tokens 估算。' : ''}
-              </small>
-            )}
-            {meter?.stage && <small>当前阶段 · {phases[meter.stage] ?? '模型处理'}</small>}
-            {meter && (
-              <small>
-                {meter.lastInput === null
-                  ? '暂无供应商用量回报'
-                  : '上次实报输入 ' +
-                    number(meter.lastInput) +
-                    '（含缓存读取 ' +
-                    number(meter.cached) +
-                    '），输出 ' +
-                    number(meter.lastOutput ?? 0)}
-              </small>
-            )}
+              ))}
+            </span>
+            <span className="ctx-cache" title="本会话累计缓存读取 tokens ÷ 供应商实报输入 tokens">
+              平均缓存命中率<em>{meter?.cacheRate == null ? '—' : windowPercent(meter.cacheRate, 1).used}</em>
+            </span>
           </span>,
           document.body,
         )}

@@ -68,7 +68,7 @@ async function readRemote(url: string, limit = 1_600_000): Promise<string> {
   try {
     return await call;
   } catch (e) {
-    cache.delete(url);
+    if (!(e instanceof PublicError) || e.status !== 404) cache.delete(url);
     throw e;
   }
 }
@@ -90,7 +90,9 @@ function location(source: unknown, repo: string): Location | null {
   if (!source || typeof source !== 'object') return null;
   const v = source as Record<string, string>,
     dir = v.path ? safePath(v.path) : '';
-  if (dir === null || !['github', 'git-subdir', 'url'].includes(v.source)) return null;
+  if (dir === null) return null;
+  if (v.type === 'local' || v.source === 'local') return { repo, ref: 'HEAD', dir };
+  if (!['github', 'git-subdir', 'url'].includes(v.source)) return null;
   try {
     const ref = v.sha || v.ref || 'HEAD';
     if (!/^[\w.-]{1,100}$/.test(ref)) return null;
@@ -100,17 +102,30 @@ function location(source: unknown, repo: string): Location | null {
   }
 }
 async function manifest(repo: string) {
-  const raw = await readRemote(
-    'https://raw.githubusercontent.com/' + marketRepo(repo) + '/HEAD/.claude-plugin/marketplace.json',
-  );
+  const root = 'https://raw.githubusercontent.com/' + marketRepo(repo) + '/HEAD/';
+  let format = 'claude',
+    raw: string;
+  try {
+    raw = await readRemote(root + '.claude-plugin/marketplace.json');
+  } catch (e) {
+    if (!(e instanceof PublicError) || e.status !== 404) throw e;
+    format = 'grok';
+    try {
+      raw = await readRemote(root + '.grok-plugin/marketplace.json');
+    } catch (err) {
+      if (err instanceof PublicError && err.status === 404)
+        throw new PublicError(404, '该仓库缺少 Claude 或 Grok 插件市场清单。');
+      throw err;
+    }
+  }
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
     throw new PublicError(422, '市场清单不是有效的 JSON。');
   }
-  if (!Array.isArray(data?.plugins)) throw new PublicError(422, '仓库缺少 Claude marketplace 插件清单。');
-  return (
+  if (!Array.isArray(data?.plugins)) throw new PublicError(422, '市场清单缺少 plugins 列表。');
+  const plugins = (
     data.plugins as {
       name: string;
       description?: string;
@@ -122,9 +137,10 @@ async function manifest(repo: string) {
   )
     .filter((x) => x && typeof x.name === 'string' && /^[\w.-]{1,100}$/.test(x.name))
     .slice(0, 1500);
+  return { plugins, format, root };
 }
 export async function catalogEntries(repo: string): Promise<MarketEntry[]> {
-  const plugins = await manifest(repo);
+  const { plugins } = await manifest(repo);
   return plugins
     .map((x) => ({
       name: x.name,
@@ -139,7 +155,8 @@ export async function catalogEntries(repo: string): Promise<MarketEntry[]> {
     );
 }
 export async function remoteDocs(repo: string, plugin: string): Promise<SkillDoc[]> {
-  const entry = (await manifest(repo)).find((x) => x.name === plugin),
+  const { plugins, format, root } = await manifest(repo);
+  const entry = plugins.find((x) => x.name === plugin),
     loc = entry && location(entry.source, repo);
   if (!entry || !loc) throw new PublicError(422, '这个条目没有可导入的 GitHub 技能目录。');
   const paths = (...parts: string[]) => parts.filter(Boolean).join('/');
@@ -163,6 +180,23 @@ export async function remoteDocs(repo: string, plugin: string): Promise<SkillDoc
     ? entry.skills.map(safePath).filter((p): p is string => !!p)
     : [];
   let dirs = declared.map((d) => paths(loc.dir, d));
+  if (!dirs.length && format === 'grok') {
+    try {
+      const index = JSON.parse(await readRemote(root + '.grok-plugin/plugin-index.json'));
+      const meta = index.plugins?.[plugin];
+      if (meta?.components && (loc.ref === 'HEAD' || meta.sha === loc.ref) && !meta.components.skills?.length)
+        throw new PublicError(422, '此插件仅提供 MCP、命令或其他组件，没有可导入的 SKILL.md。');
+      if ((loc.ref === 'HEAD' || meta?.sha === loc.ref) && Array.isArray(meta?.components?.skills)) {
+        dirs = meta.components.skills.flatMap((skill: { name?: unknown }) =>
+          typeof skill?.name === 'string' && /^[\w-]+$/.test(skill.name)
+            ? [paths(loc.dir, 'skills', skill.name)]
+            : [],
+        );
+      }
+    } catch (e) {
+      if (!(e instanceof SyntaxError) && (!(e instanceof PublicError) || e.status !== 404)) throw e;
+    }
+  }
   if (!dirs.length) {
     const base = paths(loc.dir, 'skills');
     try {
@@ -179,7 +213,7 @@ export async function remoteDocs(repo: string, plugin: string): Promise<SkillDoc
       if (Array.isArray(list))
         dirs = list.filter((x) => x.type === 'dir' && safePath(x.name)).map((x) => paths(base, x.name));
     } catch (e) {
-      if (!(e instanceof PublicError) || ![404, 502].includes(e.status)) throw e;
+      if (!(e instanceof PublicError) || e.status !== 404) throw e;
     }
     if (!dirs.length) dirs = [paths(base, plugin)];
   }

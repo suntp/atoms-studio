@@ -1,4 +1,4 @@
-import type { ContextMeter, OutputMode, Preferences, Upload } from '../shared/workbench.ts';
+import type { ContextMeter, Preferences, Upload } from '../shared/workbench.ts';
 import { useState } from 'react';
 import {
   ArrowRight,
@@ -176,8 +176,6 @@ export function ProjectList({
 }
 type HomeProps = {
   initialContext?: ContextMeter;
-  outputMode: OutputMode;
-  setOutputMode: (mode: OutputMode) => void;
   projects: Project[];
   prefs: Preferences;
   files: Upload[];
@@ -201,8 +199,6 @@ export function Home({
   catalog,
   choice,
   setChoice,
-  outputMode,
-  setOutputMode,
   prompt,
   setPrompt,
   busy,
@@ -228,8 +224,6 @@ export function Home({
           }}
           choice={choice}
           onChoice={setChoice}
-          outputMode={outputMode}
-          onMode={setOutputMode}
           catalog={catalog}
           disabled={busy}
           onSubmit={submit}

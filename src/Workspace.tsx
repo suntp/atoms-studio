@@ -17,15 +17,16 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
+import type { SendMode, Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, ApiError, errorText, shortDate } from './api.ts';
+import { GuidanceMessages } from './MessageSend.tsx';
 import { AgentCard } from './RevisionCard.tsx';
 import { MobilePairing } from './MobilePairing.tsx';
 import { RunTiming } from './RunTiming.tsx';
 import { Answer, Sources } from './Answer.tsx';
 import { ProjectTools } from './ProjectTools.tsx';
-import type { OutputMode, Preferences, Upload, UiAudit } from '../shared/workbench.ts';
+import type { Preferences, Upload, UiAudit } from '../shared/workbench.ts';
 import { Composer } from './Composer.tsx';
 import { Preview, type PreviewControl } from './Preview.tsx';
 
@@ -59,7 +60,6 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null),
     [error, setError] = useState(''),
     [network, setNetwork] = useState('');
-  const [outputMode, setOutputMode] = useState<OutputMode>('auto');
   const [draft, setDraft] = useState(() => sessionStorage.getItem('draft:' + id) ?? ''),
     [choice, setChoice] = useState<ModelChoice>('default'),
     [posting, setPosting] = useState(false);
@@ -81,9 +81,13 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     head = useRef<string | null>(null),
     choiceChanged = useRef(false),
     alive = useRef(true);
-  const request = useRef<{ signature: string; id: string; base: string | null; enqueue: boolean } | null>(
-    null,
-  );
+  const request = useRef<{
+    signature: string;
+    id: string;
+    base: string | null;
+    enqueue: boolean;
+    steer: string | null;
+  } | null>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -259,7 +263,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     setDraft(v);
     sessionStorage.setItem('draft:' + id, v);
   };
-  async function submit(suggested?: string) {
+  async function submit(suggested?: string, mode: SendMode = 'queue') {
     if ((!suggested && !draft.trim() && !files.length) || posting || !detail) return;
     followOutput.current = true;
     setPosting(true);
@@ -268,20 +272,21 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       await preview.current?.flush();
       const prompt = suggested || draft.trim() || '请分析这些附件。',
         baseVersionId = detail.project.currentId,
-        signature = JSON.stringify([prompt, choice, files, outputMode]);
+        signature = JSON.stringify([prompt, choice, files, mode]);
       if (request.current?.signature !== signature)
         request.current = {
           signature,
           id: crypto.randomUUID(),
           base: baseVersionId,
           enqueue: !!detail.activeId,
+          steer: mode === 'immediate' ? detail.activeId : null,
         };
-      await api('/projects/' + id + '/runs', 'POST', {
+      const steer = request.current.steer;
+      await api('/projects/' + id + '/runs' + (steer ? '/' + steer + '/guidance' : ''), 'POST', {
         prompt,
         modelChoice: choice,
         baseVersionId: request.current.base,
         clientRequestId: request.current.id,
-        outputMode,
         enqueue: true,
         followLatest: request.current.enqueue,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -289,7 +294,6 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       });
       request.current = null;
       setFiles([]);
-      setOutputMode('auto');
       changeDraft('');
       setPinned(null);
       wasActive.current = true;
@@ -406,6 +410,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                 {run.agent ? run.agent.note : run.prompt}
                 {run.attachments?.length > 0 && <small>{run.attachments.join(' · ')}</small>}
               </div>
+              <GuidanceMessages items={run.guidance} closed={terminal(run.status)} />
               <div className="assistant-name">
                 <img src="/mark.svg" alt="" />
                 {run.agent
@@ -519,8 +524,6 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             value={draft}
             onChange={changeDraft}
             choice={choice}
-            outputMode={outputMode}
-            onMode={setOutputMode}
             onChoice={(c) => {
               choiceChanged.current = true;
               setChoice(c);
@@ -528,13 +531,14 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             catalog={catalog}
             disabled={posting || !detail || isHistory}
             queue={!!detail?.activeId}
+            activeModel={detail?.runs.find((r) => r.id === detail.activeId)?.model}
             compact
             files={files}
             setFiles={setFiles}
             documents={prefs.installed.includes('documents')}
             meter={detail?.context}
             contextMax={prefs.models[choice === 'default' ? catalog.defaultId : choice].context}
-            onSubmit={() => void submit()}
+            onSubmit={(mode) => void submit(undefined, mode)}
           />
           {isHistory && (
             <button className="current-link" onClick={() => void chooseVersion(null)}>

@@ -1,5 +1,13 @@
 import type { ModelId } from './types.ts';
 
+export type ContextParts = {
+  tools: number;
+  mcp: number;
+  skills: number;
+  system: number;
+  other: number;
+  messages: number;
+};
 export type RouteSetup = {
   system: number;
   tools: number;
@@ -21,10 +29,7 @@ export const emptyDraft: DraftCost = { text: 0, images: 0 };
 export const imageTokenEstimate = 2200;
 
 export function historyBudget(max: number, bodyTokens: number, images: number) {
-  return Math.max(
-    0,
-    Math.min(Math.floor(max * 0.65), max - bodyTokens - images * imageTokenEstimate - 3500),
-  );
+  return Math.max(0, Math.min(Math.floor(max * 0.65), max - bodyTokens - images * imageTokenEstimate - 3500));
 }
 
 export function envelopeBody(
@@ -60,7 +65,15 @@ export function projectContext(
     setup.framing +
     retained +
     draftTokens;
-  return { used, setup, retained, turns, draftTokens };
+  const parts: ContextParts = {
+    tools: setup.tools,
+    mcp: 0,
+    skills: setup.skillTokens ?? 0,
+    system: setup.system,
+    other: setup.plugins + setup.framing,
+    messages: retained + draftTokens,
+  };
+  return { used, setup, retained, turns, draftTokens, parts };
 }
 
 export function windowPercent(used: number, max: number) {
@@ -72,4 +85,21 @@ export function windowPercent(used: number, max: number) {
         ? '>99.9%'
         : Number(value.toFixed(1)) + '%';
   return { pct, used: format(pct), remaining: format(100 - pct) };
+}
+
+export function reconcileParts(parts: ContextParts, input: number | null, output: number): ContextParts {
+  if (input === null) return parts;
+  const total = Object.values(parts).reduce((a, b) => a + b, 0);
+  if (!total) return { ...parts, other: input, messages: output };
+  const counted = { ...parts };
+  let sum = 0,
+    assigned = 0;
+  for (const key of Object.keys(parts) as (keyof ContextParts)[]) {
+    sum += parts[key];
+    const end = Math.round((input * sum) / total);
+    counted[key] = end - assigned;
+    assigned = end;
+  }
+  counted.messages += output;
+  return counted;
 }

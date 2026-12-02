@@ -26,7 +26,10 @@ export type Catalog = { defaultId: ModelId; available: ModelId[] };
 export type Trace = { key: string; label: string; at: number };
 export type RunStatus = 'queued' | 'generating' | 'validating' | 'repairing' | 'succeeded' | 'failed';
 export const terminal = (status: RunStatus) => status === 'succeeded' || status === 'failed';
+export type Guidance = { id: number; prompt: string; at: number; attempt: number | null; files: string[] };
+export type SendMode = 'immediate' | 'queue';
 export type Run = {
+  guidance?: Guidance[];
   id: string;
   projectId: string;
   requestId: string;

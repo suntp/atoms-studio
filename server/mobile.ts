@@ -175,6 +175,7 @@ export class MobileAccess {
       title: row.title,
       versionId: row.versionId,
       busy: !!marker.active,
+      activeId: marker.active ? String(marker.active).split(':')[0] : null,
       stamp: JSON.stringify([marker.tail, marker.active, row.versionId, row.activity]),
       review: this.review(row.versionId),
     };

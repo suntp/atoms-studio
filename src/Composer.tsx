@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUp, Check, ChevronDown, Cpu, LoaderCircle, Paperclip, X } from 'lucide-react';
-import { MODEL_NAMES, type Catalog, type ModelChoice } from '../shared/types.ts';
-import { type ContextMeter, type OutputMode, type Upload } from '../shared/workbench.ts';
+import { Check, ChevronDown, Cpu, LoaderCircle, Paperclip, X } from 'lucide-react';
+import { MODEL_NAMES, type Catalog, type ModelChoice, type ModelId, type SendMode } from '../shared/types.ts';
+import { type ContextMeter, type Upload } from '../shared/workbench.ts';
 import { errorText } from './api.ts';
+import { MessageSend, useSendKeys } from './MessageSend.tsx';
 import { ContextGauge } from './ContextGauge.tsx';
 
 type Props = {
@@ -11,13 +12,12 @@ type Props = {
   onChange: (s: string) => void;
   choice: ModelChoice;
   onChoice: (v: ModelChoice) => void;
-  outputMode: OutputMode;
-  onMode: (v: OutputMode) => void;
+  activeModel?: ModelId;
   catalog: Catalog;
   disabled: boolean;
   compact?: boolean;
   queue?: boolean;
-  onSubmit: () => void;
+  onSubmit: (mode: SendMode) => void;
   focusTick?: number;
   meter?: ContextMeter;
   contextMax: number;
@@ -30,8 +30,7 @@ export function Composer({
   onChange,
   choice,
   onChoice,
-  outputMode,
-  onMode,
+  activeModel,
   catalog,
   disabled,
   compact = false,
@@ -44,6 +43,9 @@ export function Composer({
   setFiles,
   documents,
 }: Props) {
+  const [sendMode, setSendMode] = useState<SendMode>('queue');
+  const sendKeys = useSendKeys();
+  const lockedModel = queue && sendMode === 'immediate' ? activeModel : undefined;
   const [menu, setMenu] = useState(false),
     [position, setPosition] = useState({ left: 0, top: 0 }),
     [processing, setProcessing] = useState(false),
@@ -137,7 +139,7 @@ export function Composer({
       className={'composer ' + (compact ? 'composer-small' : '')}
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) onSubmit();
+        if (ready) onSubmit(sendMode);
       }}
     >
       <textarea
@@ -161,15 +163,8 @@ export function Composer({
         rows={compact ? 2 : 3}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            if (ready) onSubmit();
-          }
-        }}
-        placeholder={
-          compact ? '提问、补充需求，或修改当前应用…' : '问个问题，上传资料，或描述你想做的应用…'
-        }
+        {...sendKeys}
+        placeholder={compact ? '提问、补充需求，或修改当前应用…' : '问个问题，上传资料，或描述你想做的应用…'}
       />
       {!!files.length && (
         <div className="attachment-chips">
@@ -181,12 +176,7 @@ export function Composer({
               aria-label={'移除 ' + f.name}
             >
               {f.image && (
-                <img
-                  alt=""
-                  width="28"
-                  height="24"
-                  src={'data:' + f.image.mime + ';base64,' + f.image.data}
-                />
+                <img alt="" width="28" height="24" src={'data:' + f.image.mime + ';base64,' + f.image.data} />
               )}{' '}
               {f.name}
               <X size={12} />
@@ -204,6 +194,7 @@ export function Composer({
           <button
             type="button"
             ref={btn}
+            disabled={!!lockedModel || disabled}
             className="model-button"
             aria-haspopup="menu"
             aria-expanded={menu}
@@ -211,21 +202,9 @@ export function Composer({
             onClick={() => setMenu(!menu)}
           >
             <Cpu size={15} />
-            {MODEL_NAMES[choice === 'default' ? catalog.defaultId : choice]}
+            {MODEL_NAMES[lockedModel ?? (choice === 'default' ? catalog.defaultId : choice)]}
             <ChevronDown size={13} />
           </button>
-          <select
-            className="delivery-mode"
-            aria-label="交付形式"
-            title="本次消息的交付形式"
-            value={outputMode}
-            disabled={disabled}
-            onChange={(e) => onMode(e.target.value as OutputMode)}
-          >
-            <option value="auto">自动判断</option>
-            <option value="page">生成网页</option>
-            <option value="text">只要文字</option>
-          </select>
           {documents && (
             <>
               <input
@@ -257,15 +236,14 @@ export function Composer({
             value={value}
             files={files}
           />
-          <button
-            type="submit"
-            className="send-button"
-            disabled={!ready}
-            aria-label={queue ? '加入队列' : compact ? '发送消息' : '发送需求'}
-          >
-            {disabled ? <LoaderCircle className="spin" size={16} /> : <ArrowUp size={17} />}
-            <span>{queue ? '加入队列' : compact ? '发送' : '发送需求'}</span>
-          </button>
+          <MessageSend
+            busy={queue}
+            ready={ready}
+            posting={disabled}
+            mode={sendMode}
+            change={setSendMode}
+            label={compact ? '发送消息' : '发送需求'}
+          />
         </div>
       </div>
       {menu &&

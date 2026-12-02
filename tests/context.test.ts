@@ -7,6 +7,7 @@ import { Store } from '../server/store.ts';
 import { ProviderEvents } from '../server/provider-events.ts';
 import { providerModels } from '../server/config.ts';
 import { prepareRequest } from '../server/agent-request.ts';
+import { initialRequest } from '../server/routing-context.ts';
 import { routingTool } from '../server/delivery.ts';
 import { agentInstructions, runPrompt } from '../server/prompt.ts';
 import { defaultPreferences, tokenLabel } from '../shared/workbench.ts';
@@ -44,8 +45,6 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
         catalog: { defaultId: input.model, available: [input.model] },
         choice: 'default',
         setChoice: noop,
-        outputMode: 'auto',
-        setOutputMode: noop,
         prompt: draft,
         setPrompt: noop,
         busy: false,
@@ -111,6 +110,14 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
             (body.tools as { name: string }[]).map((x) => x.name),
             ['chooseDeliverable'],
           );
+          const example = initialRequest(input.model, prefs.installed, [], prompt);
+          const actualInput = JSON.stringify(body.input).replaceAll(
+            id,
+            '864b3d21-4a70-46b9-a382-cd761e90fb54',
+          );
+          assert.deepEqual(JSON.parse(actualInput), example.input);
+          assert.deepEqual(body.tools, example.tools);
+          assert.equal(body.instructions, example.instructions);
           measured = db.contextMeter(p.id, prefs, input.model).used;
           throw Error('offline transport fixture');
         },
@@ -129,6 +136,12 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
   assert.equal(active.used, 1265);
   assert.equal(active.lastInput, 1250);
   assert.equal(active.cached, 150);
+  assert.equal(active.cacheRate, 150 / 1250);
+  assert.equal(
+    Object.values(active.parts!).reduce((a, b) => a + b, 0),
+    active.used,
+  );
+  assert.equal(active.parts!.mcp, 0);
   assert.equal(active.next, undefined);
   db.answer(r, '继续讨论。');
   db.drain(id);
@@ -143,6 +156,8 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
   assert.equal(pending.used, 500);
   assert.equal(pending.lastInput, 1250);
   assert.equal(pending.cached, 150);
+  db.settleAttempt(second, r.model, { input: 100, cacheRead: 600, cacheWrite: 0, output: 20 }, false);
+  assert.equal(db.contextMeter(p.id, prefs, r.model).cacheRate, 750 / 1950);
 });
 
 test('draft sizing uses text and image inputs, frozen history limits, and the current enabled plugins', (t) => {

@@ -63,6 +63,7 @@ export function registerMobile(
         sources: r.sources,
         finishedAt: r.finishedAt,
         agent: r.agent,
+        guidance: r.guidance,
         progress: r.trace.at(-1)?.label ?? '',
       }));
     res.json(turns);
@@ -89,6 +90,19 @@ export function registerMobile(
       throw new PublicError(400, '请填写 1–3000 字的消息。');
     const result = db.transaction(() => {
       const grant = access.granted(phone, req.params.id, true);
+      if (body.steerRunId !== undefined) {
+        if (!isUuid(body.steerRunId)) throw new PublicError(400, '无效的当前任务。');
+        const result = db.guidance.accept(
+          db,
+          grant.owner,
+          grant.project,
+          body.steerRunId,
+          'mobile:' + grant.id + ':' + body.requestId,
+          body.text.trim(),
+        );
+        if (result.fresh) access.touch(grant.id);
+        return { runId: result.runId };
+      }
       const { runId, fresh } = db.admitProjectMessage(grant.owner, grant.project, {
         requestId: 'mobile:' + grant.id + ':' + body.requestId,
         baseId: body.baseId,

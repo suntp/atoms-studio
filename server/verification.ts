@@ -1,12 +1,13 @@
 import { request } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { obj, oneOf, str } from '@earendil-works/pi-schema';
-import { defineExtension, defineTool, GenerationTask, hook } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, GenerationTask, ToolTask, hook } from '@earendil-works/pi-durable';
 import { frameDocument } from '../shared/frame.ts';
 import type { Artifact } from '../shared/types.ts';
 import type { RevisionInput, ReplayPair, ReviewResult } from '../shared/revision.ts';
 import type { Work, Store } from './store.ts';
 import type { ProviderEvents } from './provider-events.ts';
+import { pendingInstruction } from './guidance.ts';
 import { measureModelInput, payloadTokens } from './tokens.ts';
 import { PublicError } from './config.ts';
 
@@ -117,11 +118,13 @@ export function verifierExtension(db: Store, r: Work, events: ProviderEvents) {
               selector: input.element.selector,
               action,
             });
+            if (db.guidance.pending(r.id)) return { isError: true, output: output(pendingInstruction) };
             result.action = action;
             db.revisions.witnessed(r.id, result);
             db.trace(r.id, 'observed', '已取得原版本与候选版的浏览器实测记录');
             return { output: output(result) };
           } catch {
+            if (db.guidance.pending(r.id)) return { isError: true, output: output(pendingInstruction) };
             const why = '独立浏览器未完成复测，请检查复测服务或在手机上重新验收。';
             db.transaction(() => {
               db.revisions.conclude(r.id, 'inconclusive', why);
@@ -152,6 +155,11 @@ export function verifierExtension(db: Store, r: Work, events: ProviderEvents) {
       }),
     ],
     hooks: [
+      hook(ToolTask, {
+        beforeTool: () => {
+          if (db.guidance.pending(r.id)) return { block: pendingInstruction };
+        },
+      }),
       hook(GenerationTask, {
         beforeProviderRequest: ({ payload }) => {
           const previous = ticket().replay,
@@ -166,12 +174,14 @@ export function verifierExtension(db: Store, r: Work, events: ProviderEvents) {
             store: false,
             max_output_tokens: 1600,
           };
+          db.guidance.apply(r.id, body);
           const meter = measureModelInput(body);
           db.reserve(r, payloadTokens(body), false, meter.setup, {
             purpose: 'verify',
             label: previous ? '验收 Agent 正在判读两版实测证据' : '验收 Agent 正在准备独立复测',
             output: 1600,
             meterInput: meter.total,
+            parts: meter.parts,
           });
           events.begin(r.id, false);
           return { payload: body };

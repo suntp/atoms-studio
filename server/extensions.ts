@@ -10,12 +10,12 @@ import { diagnose } from './validation.ts';
 import { reportingWindow } from './delivery.ts';
 import { compareEditions, comparisonSchema, snapshot, type Comparison } from './report-editions.ts';
 import type { AnalysisReport } from './reports.ts';
-import { searchMode } from './prompt.ts';
 
 const output = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }];
 export function pluginExtensions(db: Store, scope?: string) {
   const access = (conversation: number, required: PluginId) => {
     const r = db.bound(conversation, scope);
+    db.guidance.requireCurrent(r.id);
     if (!db.policy(r).installed.includes(required)) throw new Error('This plugin is disabled for this run.');
     const delivery = db.delivery(r);
     if (delivery?.kind === 'pending' || (delivery?.kind.startsWith('report') && required !== 'deepReports'))
@@ -30,7 +30,7 @@ export function pluginExtensions(db: Store, scope?: string) {
     if (r.status === 'succeeded')
       return { output: output({ published: true }), control: { terminate: true as const } };
     if (
-      searchMode(r.prompt, db.policy(r).installed.includes('search')) !== 'disabled' &&
+      db.guidance.search(r, db.policy(r).installed.includes('search')) !== 'disabled' &&
       db.researchPasses(r.id) < 2
     )
       return {
@@ -59,7 +59,7 @@ export function pluginExtensions(db: Store, scope?: string) {
       report,
       refs,
       delivery.asOf,
-      reportingWindow(r.prompt, delivery.asOf),
+      reportingWindow(db.guidance.text(r), delivery.asOf),
       delta,
     );
     const webpage = delivery.kind === 'report_page';

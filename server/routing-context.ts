@@ -10,16 +10,18 @@ import { countText, measureModelInput } from './tokens.ts';
 
 // The run UUID is assigned at submission. Only its tokenization can vary for an otherwise identical new chat.
 const sampleRun = '864b3d21-4a70-46b9-a382-cd761e90fb54';
-const blankEnvelope = JSON.stringify({ ...envelopeBody(null, '', []), recentConversation: [] });
 const cached = new Map<string, NextContext['setup']>();
 
-function routingSetup(modelId: ModelId, installed: PluginId[], skills: AgentSkill[] = []): RouteSetup {
+export function initialRequest(
+  modelId: ModelId,
+  installed: PluginId[],
+  skills: AgentSkill[] = [],
+  request = '',
+) {
+  const envelope = JSON.stringify({ ...envelopeBody(null, request, []), recentConversation: [] });
   const model = providerModels.getModel('openai', modelId);
   if (!model || model.api !== 'openai-responses')
     throw new Error('Missing Responses model for context estimation');
-  const system = countText(instructions) + countText(classifyInstructions);
-  const plugins = countText(pluginManifest(installed));
-  const skillTokens = countText(skillGuidance(skills));
   // Pi Durable wraps the instructions section. The provider serializes its tool schema with the same
   // request-level declarations used by the live route. This pure conversion never opens a model stream.
   const { input, requestTools } = prepareResponsesPrompt(
@@ -37,7 +39,7 @@ function routingSetup(modelId: ModelId, installed: PluginId[], skills: AgentSkil
         },
         {
           role: 'user',
-          content: [{ type: 'text', text: runPrompt(sampleRun, blankEnvelope) }],
+          content: [{ type: 'text', text: runPrompt(sampleRun, envelope) }],
           timestamp: 0,
         },
       ],
@@ -53,11 +55,23 @@ function routingSetup(modelId: ModelId, installed: PluginId[], skills: AgentSkil
       },
     },
   );
-  const { total, tools } = measureModelInput({
+  return {
+    model: modelId,
     instructions: classifyInstructions,
-    input,
     tools: requestTools,
-  });
+    input,
+    tool_choice: { type: 'function', name: routingTool.name },
+    store: false,
+    parallel_tool_calls: false,
+    reasoning: { effort: 'low' },
+    max_output_tokens: 1024,
+  };
+}
+function routingSetup(modelId: ModelId, installed: PluginId[], skills: AgentSkill[] = []): RouteSetup {
+  const system = countText(instructions) + countText(classifyInstructions);
+  const plugins = countText(pluginManifest(installed));
+  const skillTokens = countText(skillGuidance(skills));
+  const { total, tools } = measureModelInput(initialRequest(modelId, installed, skills));
   return {
     system,
     skillTokens,

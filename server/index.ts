@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { catalog, config, PublicError, resolveModel } from './config.ts';
 import { createWorker } from './agent.ts';
+import { initialRequest } from './routing-context.ts';
+import { plugins } from '../shared/workbench.ts';
 import { Store } from './store.ts';
 import { marketRepo, catalogEntries, remoteDocs } from './market.ts';
 import { registerMobile } from './mobile-routes.ts';
@@ -88,6 +90,17 @@ app.get('/api/bootstrap', (req, res) => {
     catalog: { ...catalog(), defaultId: prefs.defaultModel },
     prefs,
     initialContext: db.contextMeter(null, prefs, prefs.defaultModel),
+  });
+});
+app.get('/api/context/initial', (req, res) => {
+  const prefs = db.workspace.preferences(visitor(req, res)),
+    skills = prefs.skills ?? [];
+  res.json({
+    sample:
+      '新会话的首轮输入示例，包含模型可见的完整消息、工具定义和路由设置。使用当前访客已保存的偏好，运行编号和用户消息为示例值。',
+    plugins: plugins.filter((p) => prefs.installed.includes(p.id)).map(({ id, name }) => ({ id, name })),
+    skills: skills.map(({ name, instructions }) => ({ name, instructions })),
+    request: initialRequest(prefs.defaultModel, prefs.installed, skills, '做一个读书清单网页'),
   });
 });
 app.get('/api/settings', (req, res) => res.json(db.workspace.preferences(visitor(req, res))));
@@ -180,6 +193,20 @@ app.get('/api/projects/:id/turns', (req, res) =>
 app.get('/api/projects/:id/versions', (req, res) =>
   res.json(db.versionHistory(visitor(req, res), req.params.id, String(req.query.before ?? ''))),
 );
+app.post('/api/projects/:id/runs/:run/guidance', (req, res) => {
+  const b = req.body ?? {};
+  const result = db.guidance.accept(
+    db,
+    visitor(req, res),
+    req.params.id,
+    req.params.run,
+    textField(b.clientRequestId, 80, '请求标识'),
+    textField(b.prompt, 3000, '消息'),
+    b.uploads,
+  );
+  worker.wake();
+  res.status(202).json(result);
+});
 app.post('/api/projects/:id/runs', (req, res) => {
   const v = visitor(req, res),
     b = req.body ?? {};

@@ -48,45 +48,14 @@
   border-radius: 50%;
   inset: 3px;
 }
-.ctx-tip {
-  position: fixed;
-  z-index: 1100;
-  background: #282d3c;
-  color: white;
-  border-radius: 10px;
-  padding: 12px 14px;
-  box-shadow: 0 8px 24px #17213b36;
-  width: min(292px, calc(100vw - 16px));
-  box-sizing: border-box;
-  max-height: calc(100dvh - 16px);
-  overflow: auto;
-  font-size: 12px;
-  line-height: 1.7;
-  pointer-events: none;
-}
-.ctx-tip b,
-.ctx-tip small {
-  display: block;
-}
-.ctx-tip small {
-  color: #cbd1df;
-  font-size: 10px;
-  margin-top: 4px;
-}
-.ctx-breakdown {
-  display: grid;
-  gap: 2px;
-  padding: 6px 0 2px;
-}
-.ctx-breakdown > span {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-}
-.ctx-breakdown em {
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
-}
+.ctx-tip{position:fixed;z-index:1100;background:#292929;color:#f4f4f4;border:1px solid #454545;border-radius:12px;padding:15px 16px;box-shadow:0 9px 30px #0003;width:min(330px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;box-sizing:border-box;font-size:13px;line-height:1.45;font-variant-numeric:tabular-nums;}
+.ctx-heading,.ctx-cache{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.ctx-heading b{font-size:15px;font-weight:600}.ctx-heading>span,.ctx-legend,.ctx-cache{color:#c2c2c2}
+.ctx-track{display:flex;overflow:hidden;height:8px;border-radius:8px;background:#404040;margin:14px 0 12px}
+.ctx-track i{height:100%}.ctx-legend{display:grid;gap:7px}.ctx-legend>span{display:grid;grid-template-columns:9px 1fr auto;align-items:center;gap:9px}
+.ctx-legend i{width:9px;height:9px;border:1px solid #ffffff26;border-radius:50%}
+.ctx-tip em{color:#f5f5f5;font-style:normal}.ctx-cache{margin-top:13px;border-top:1px solid #444;padding-top:12px}
+.context-payload-link{display:block;width:fit-content;color:var(--accent-ink);margin:12px 0;font-size:.9rem}
 .attachment-chips {
   padding: 0 12px 5px;
   flex-wrap: wrap;
@@ -367,7 +336,7 @@
 }
 .metric-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
   gap: 10px;
   margin: 16px 0;
 }
@@ -495,7 +464,7 @@ table {
   }
 }
 
-.delivery-mode {
+.send-mode {
   min-width: 0;
   max-width: 7.6em;
   padding: 5px 2px;
@@ -1086,3 +1055,5 @@ table {
   width: auto;
   max-width: 100%;
 }
+
+.guidance-messages{display:grid;gap:4px;margin:.4rem 0}.guidance-messages small{display:block;font-size:.72rem;margin-bottom:.2rem}.phone-send-actions{display:flex;align-items:center;gap:.35rem}.send-wrap:has(.send-mode){flex-wrap:wrap;justify-content:flex-end}

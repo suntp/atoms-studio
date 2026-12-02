@@ -27,3 +27,5 @@
 ## 市场兼容性
 
 默认连接 Anthropic 维护的 Claude Code 插件市场。可连接其他公开 GitHub 市场、检索插件、预览能导入的 SKILL.md、安装或停用技能，也可自己编写技能。安装时保存指令快照，每次消息提交时冻结启用配置。外部插件的 MCP 服务、宿主命令、代理和生命周期钩子需要各自的运行时；目录会报告没有兼容技能的条目。插件页面参考 VS Code 扩展视图的搜索和已安装管理方式。[官方目录](https://github.com/anthropics/claude-plugins-official) · [清单格式](https://code.claude.com/docs/en/plugins/create-marketplace) · [VS Code 扩展视图](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace)
+
+Grok 的官方目录使用 `.grok-plugin/marketplace.json`，本地来源使用 `type: local` 和插件目录，远程来源可固定到提交 SHA。工作台支持浏览两种来源并导入 SKILL.md，在「市场来源」中填入 `xai-org/plugin-marketplace` 即可连接。[xAI 官方市场](https://github.com/xai-org/plugin-marketplace)

@@ -30,6 +30,7 @@ export type PhoneStatus =
       title: string;
       versionId: string | null;
       busy: boolean;
+      activeId: string | null;
       revisionTask?: import('./revision.ts').RevisionProgress[];
       stamp: string;
       review: MobileReview | null;
@@ -46,6 +47,7 @@ export type PhoneTurn = Pick<
   | 'error'
   | 'question'
   | 'sources'
+  | 'guidance'
   | 'agent'
   | 'finishedAt'
 > & { progress: string };

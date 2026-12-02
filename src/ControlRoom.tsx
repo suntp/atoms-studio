@@ -142,6 +142,9 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go, refresh 
           <button className="primary-action" disabled={pending}>
             保存模型设置
           </button>
+          <a className="context-payload-link" href="/api/context/initial" target="_blank" rel="noreferrer">
+            查看初始化提示词、工具、技能及完整输入示例 ↗
+          </a>
         </form>
       )}
       {page === 'plugins' && <Marketplace prefs={prefs} save={save} changed={refresh} />}
@@ -158,6 +161,12 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go, refresh 
                 <article>
                   <small>访客每日预算</small>
                   <b>{usd(usage.limit)}</b>
+                  <small>剩余 {usd(usage.visitorRemaining)}</small>
+                </article>
+                <article>
+                  <small>全站每日预算</small>
+                  <b>{usd(usage.siteLimit)}</b>
+                  <small>剩余 {usd(usage.siteRemaining)}</small>
                 </article>
                 <article>
                   <small>今日模型请求</small>
@@ -264,8 +273,7 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go, refresh 
                             {r.contextLimit?.toLocaleString() ?? '—'}
                           </td>
                           <td>
-                            {r.cached.toLocaleString()} /{' '}
-                            {hit(r.cached, r.input + r.cached + r.cacheWrites)}
+                            {r.cached.toLocaleString()} / {hit(r.cached, r.input + r.cached + r.cacheWrites)}
                           </td>
                           <td>
                             {usd(r.cost)}

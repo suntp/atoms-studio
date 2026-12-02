@@ -19,13 +19,7 @@ import type { Catalog, ModelChoice, Project } from '../shared/types.ts';
 import { api, errorText } from './api.ts';
 import { ControlRoom, pageNames, type ControlPage } from './ControlRoom.tsx';
 import { connectionState } from './connection.ts';
-import {
-  defaultPreferences,
-  type ContextMeter,
-  type Preferences,
-  type OutputMode,
-  type Upload,
-} from '../shared/workbench.ts';
+import { defaultPreferences, type ContextMeter, type Preferences, type Upload } from '../shared/workbench.ts';
 import { Home, ProjectList } from './Home.tsx';
 import { AppearancePicker } from './AppearancePicker.tsx';
 import { Workspace } from './Workspace.tsx';
@@ -42,7 +36,6 @@ export default function App() {
   const [route, setRoute] = useState(readRoute),
     [projects, setProjects] = useState<Project[]>([]),
     [catalog, setCatalog] = useState<Catalog>({ defaultId: 'gpt-6.2-sol', available: [] });
-  const [outputMode, setOutputMode] = useState<OutputMode>('auto');
   const [choice, setChoice] = useState<ModelChoice>('default'),
     [prompt, setPrompt] = useState(() => sessionStorage.getItem('draft:new') ?? ''),
     [busy, setBusy] = useState(false);
@@ -151,7 +144,7 @@ export default function App() {
     setBusy(true);
     setNotice('');
     try {
-      const signature = JSON.stringify([requestText, choice, files, outputMode]);
+      const signature = JSON.stringify([requestText, choice, files]);
       if (pending.current?.signature !== signature) {
         creationKey.current ??= crypto.randomUUID();
         const project = await api<Project>('/projects', 'POST', {
@@ -166,14 +159,12 @@ export default function App() {
         baseVersionId: null,
         modelChoice: choice,
         prompt: requestText,
-        outputMode,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         uploads: files,
       });
       pending.current = null;
       creationKey.current = null;
       setFiles([]);
-      setOutputMode('auto');
       changePrompt('');
       refreshList();
       go(projectId);
@@ -264,11 +255,7 @@ export default function App() {
             <b>访客工作区</b>
             <small>匿名会话</small>
           </span>
-          <button
-            className="icon-button mobile-close"
-            aria-label="关闭侧栏"
-            onClick={() => setDrawer(false)}
-          >
+          <button className="icon-button mobile-close" aria-label="关闭侧栏" onClick={() => setDrawer(false)}>
             <PanelLeftClose size={15} />
           </button>
         </div>
@@ -323,8 +310,6 @@ export default function App() {
             catalog={catalog}
             choice={choice}
             setChoice={setChoice}
-            outputMode={outputMode}
-            setOutputMode={setOutputMode}
             busy={busy || !workspaceReady}
             open={go}
             submit={() => void create()}

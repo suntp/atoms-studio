@@ -7,6 +7,7 @@ import {
   defineExtension,
   defineTool,
   GenerationTask,
+  ToolTask,
   Harness,
   hook,
 } from '@earendil-works/pi-durable';
@@ -17,6 +18,7 @@ import {
   type TextContent,
   type ImageContent,
 } from '@earendil-works/pi-ai';
+import { pendingInstruction } from './guidance.ts';
 import { ProviderEvents } from './provider-events.ts';
 import { pluginExtensions } from './extensions.ts';
 import { verifierExtension, verificationInstructions } from './verification.ts';
@@ -34,6 +36,8 @@ function toolText(data: unknown) {
 }
 function readableFailure(reason: unknown) {
   const s = typeof reason === 'string' ? reason : (JSON.stringify(reason) ?? '');
+  if (s.includes('访客今日剩余预算')) return '访客今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。';
+  if (s.includes('全站今日剩余预算')) return '全站今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。';
   if (/quota|insufficient_quota|budget|预算|额度/i.test(s))
     return '模型额度或今日预算暂不可用。已保存版本仍可打开。';
   if (/401|403|api.key|unauthorized|permission|model_not_found/i.test(s))
@@ -168,6 +172,12 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     name: 'atoms-app-builder',
     tools: [chooseDeliverable, progress, readVersion, checkApp, commitApp],
     hooks: [
+      hook(ToolTask, {
+        beforeTool: (_, api) => {
+          if (db.guidance.pending(db.bound(api.conversationId, scope).id))
+            return { block: pendingInstruction };
+        },
+      }),
       hook(GenerationTask, {
         beforeRequest: ({ messages }, api) => {
           const r = db.bound(api.conversationId, scope),
@@ -219,6 +229,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
           const r = db.bound(api.conversationId, scope);
           events.flush(r.id);
           const delivery = db.delivery(r);
+          if (db.guidance.pending(r.id)) return { kind: 'continue', continue: pendingInstruction };
           if (delivery && delivery.kind !== 'reply') {
             return {
               kind: 'continue',
@@ -319,7 +330,7 @@ export async function createWorker(db: Store) {
       }
       const submissionId = verifying ? ticket.submission : r.submissionId;
       if (submissionId === null) await conversation.configure(settings, ctx);
-      const files = verifying ? [] : db.uploads(r.id);
+      const files = verifying ? [] : db.originalUploads(r.id);
       const prompt = runPrompt(
         r.id,
         verifying

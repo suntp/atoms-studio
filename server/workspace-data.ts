@@ -167,9 +167,7 @@ export class WorkspaceData {
     return { path, bytes: Buffer.byteLength(content) };
   }
   receipt<T>(id: string, key: string, fn: () => T): T {
-    const row = this.db
-      .prepare('SELECT result FROM tool_receipts WHERE run_id=? AND call_id=?')
-      .get(id, key);
+    const row = this.db.prepare('SELECT result FROM tool_receipts WHERE run_id=? AND call_id=?').get(id, key);
     if (row) return JSON.parse(String(row.result)) as T;
     const result = fn();
     this.db.prepare('INSERT INTO tool_receipts VALUES(?,?,?)').run(id, key, JSON.stringify(result));
@@ -261,16 +259,15 @@ export class WorkspaceData {
           'SELECT COALESCE(SUM(COALESCE(estimated_usd_micros,reserved_usd_micros)),0) AS n FROM run_attempts WHERE started_at>=?',
         )
         .get(Date.parse(today + 'T00:00:00Z'));
+    const visitorRemaining = Math.max(0, config.visitorMicros - (daily?.cost ?? 0) - (daily?.reserved ?? 0));
+    const siteRemaining = Math.max(0, config.dailyMicros - Number(total?.n ?? 0));
     return {
       today,
       limit: config.visitorMicros,
-      remaining: Math.max(
-        0,
-        Math.min(
-          config.visitorMicros - (daily?.cost ?? 0) - (daily?.reserved ?? 0),
-          config.dailyMicros - Number(total?.n ?? 0),
-        ),
-      ),
+      siteLimit: config.dailyMicros,
+      visitorRemaining,
+      siteRemaining,
+      remaining: Math.min(visitorRemaining, siteRemaining),
       days: [...days.values()],
       requests: rows,
       models,

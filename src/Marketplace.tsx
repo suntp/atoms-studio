@@ -207,10 +207,10 @@ export function Marketplace({
             }}
           >
             <label>
-              连接 GitHub 市场
+              连接 GitHub 市场（Claude / Grok）
               <input
                 required
-                placeholder="owner/repo"
+                placeholder="例如 xai-org/plugin-marketplace"
                 value={entryRepo}
                 onChange={(e) => setEntryRepo(e.target.value)}
               />
