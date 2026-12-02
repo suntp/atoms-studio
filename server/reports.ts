@@ -41,8 +41,7 @@ export function checkReport(r: AnalysisReport, refs: Reference[]): string[] {
     );
   if (![r.limitations, r.actions].every((items) => items.length > 0 && items.every((s) => s.trim())))
     issues.push('Include material uncertainties or counterarguments and concrete next steps.');
-  if (r.timeline.some((e) => !e.when.trim() || !e.event.trim()))
-    issues.push('Complete each timeline entry.');
+  if (r.timeline.some((e) => !e.when.trim() || !e.event.trim())) issues.push('Complete each timeline entry.');
   const used = new Set<string>();
   const allowed = new Set(refs.map((s) => s.id));
   for (const row of [...r.findings, ...r.timeline]) {
@@ -55,23 +54,21 @@ export function checkReport(r: AnalysisReport, refs: Reference[]): string[] {
   }
   if (used.size < Math.min(2, refs.length))
     issues.push('Ground the analysis in more than one supplied source when available.');
-  if (Buffer.byteLength(JSON.stringify(r)) > 36_000)
-    issues.push('Keep the structured report within 36 KB.');
+  if (Buffer.byteLength(JSON.stringify(r)) > 36_000) issues.push('Keep the structured report within 36 KB.');
   return [...new Set(issues)].slice(0, 5);
 }
 
 const html = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
-  );
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const md = (s: string) => s.replace(/[\\[\]<>*_]/g, '\\$&');
 const safeUrl = (s: string) => s.replace(/[<>\\\s]/g, encodeURIComponent);
+import type { DeltaLine } from './report-editions.ts';
 export function renderReport(
   r: AnalysisReport,
   refs: Reference[],
   asOf: string,
   window: string | null = null,
+  delta: DeltaLine[] = [],
 ) {
   const dateline = window ? '覆盖 ' + window : '资料截至 ' + asOf;
   const cited = new Set([...r.findings, ...r.timeline].flatMap((f) => f.refs));
@@ -81,14 +78,28 @@ export function renderReport(
       .map((id) => {
         const ref = bibliography.find((x) => x.id === id)!;
         if (format === 'html') return '<a href="#ref-' + id + '">' + id + '</a>';
-        return ref.url
-          ? '[' + id + '](<' + safeUrl(ref.url) + '>)'
-          : '(' + id + ' · ' + md(ref.title) + ')';
+        return ref.url ? '[' + id + '](<' + safeUrl(ref.url) + '>)' : '(' + id + ' · ' + md(ref.title) + ')';
       })
       .join(' ');
   const markdown = [
     '# ' + md(r.title),
     dateline + ' · ' + md(r.scope),
+    ...(delta.length
+      ? [
+          '## 与上一期相比',
+          ...delta.map(
+            (d) =>
+              '**' +
+              md(d.label) +
+              '**　' +
+              md(d.text) +
+              ' ' +
+              (d.sources ?? [])
+                .map((s) => (s.url ? '[' + md(s.title) + '](<' + safeUrl(s.url) + '>)' : md(s.title)))
+                .join(' · '),
+          ),
+        ]
+      : []),
     '## 核心结论',
     md(r.conclusion),
     ...r.findings.flatMap((f) => [
@@ -113,19 +124,16 @@ export function renderReport(
       ? bibliography
           .map(
             (s) =>
-              '- ' +
-              s.id +
-              ' · ' +
-              (s.url ? '[' + md(s.title) + '](<' + safeUrl(s.url) + '>)' : md(s.title)),
+              '- ' + s.id + ' · ' + (s.url ? '[' + md(s.title) + '](<' + safeUrl(s.url) + '>)' : md(s.title)),
           )
           .join('\n')
       : '本次没有可核验的外部来源或附件，结论基于输入材料与分析假设。',
   ].join('\n\n');
   const section = (id: string, name: string, content: string) =>
     '<section id="' + id + '"><h2>' + html(name) + '</h2>' + content + '</section>';
-  const list = (items: string[]) =>
-    '<ul>' + items.map((s) => '<li>' + html(s) + '</li>').join('') + '</ul>';
+  const list = (items: string[]) => '<ul>' + items.map((s) => '<li>' + html(s) + '</li>').join('') + '</ul>';
   const nav = r.findings.map((f, i) => '<a href="#finding-' + i + '">' + html(f.title) + '</a>');
+  if (delta.length) nav.unshift('<a href="#edition-delta">与上一期相比</a>');
   if (r.timeline.length) nav.push('<a href="#timeline">关键时间线</a>');
   nav.push(
     '<a href="#limits">局限与不同解释</a>',
@@ -143,6 +151,35 @@ export function renderReport(
     '<div class="layout"><nav aria-label="报告目录"><h2>目录</h2>' +
     nav.join('') +
     '</nav><article>' +
+    (delta.length
+      ? section(
+          'edition-delta',
+          '与上一期相比',
+          delta
+            .map(
+              (d) =>
+                '<p><strong>' +
+                html(d.label) +
+                '</strong>　' +
+                html(d.text) +
+                '</p>' +
+                (d.sources?.length
+                  ? '<ul>' +
+                    d.sources
+                      .map(
+                        (s) =>
+                          '<li><small>' +
+                          html(s.title) +
+                          (s.url ? ' · ' + html(s.url) : '') +
+                          '</small></li>',
+                      )
+                      .join('') +
+                    '</ul>'
+                  : ''),
+            )
+            .join(''),
+        )
+      : '') +
     section('conclusion', '核心结论', '<blockquote>' + html(r.conclusion) + '</blockquote>') +
     r.findings
       .map((f, i) =>

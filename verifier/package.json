@@ -1,0 +1,5 @@
+{
+  "name": "atoms-preview-verifier", "private": true, "type": "module",
+  "scripts": { "start": "node browser.mjs" },
+  "dependencies": { "playwright-core": "1.62.1" }
+}

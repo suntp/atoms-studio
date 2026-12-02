@@ -208,6 +208,9 @@ export class ProviderEvents {
       const names: Record<string, string> = {
         chooseDeliverable: '确定交付形式',
         publishAnalysisReport: '提交深度报告',
+        publishReportEdition: '发布本期报告与差异',
+        replayMobilePreview: '手机视口重放',
+        recordVerification: '记录独立复测结论',
         reportProgress: '发布处理计划',
         readVersion: '读取基线',
         checkApp: '校验候选源码',

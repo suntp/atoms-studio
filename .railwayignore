@@ -7,3 +7,4 @@ data/
 *.log
 *.sqlite*
 test-results/
+verifier/node_modules/

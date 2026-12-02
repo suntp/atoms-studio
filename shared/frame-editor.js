@@ -77,6 +77,7 @@
         item = {
           selector,
           tag: el.localName,
+          text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 160),
           radius: getComputedStyle(el).borderRadius,
           background: getComputedStyle(el).backgroundColor,
         };

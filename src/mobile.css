@@ -287,3 +287,81 @@
   position: static;
   flex-shrink: 0;
 }
+
+.phone-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin: 0.75rem 0;
+}
+.phone-pick small,
+.agent-card p,
+.agent-card code {
+  overflow-wrap: anywhere;
+}
+.pick-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid currentColor;
+  border-radius: 0.6rem;
+  color: var(--accent-ink);
+  background: transparent;
+}
+.pick-button[aria-pressed='true'] {
+  outline: 2px solid currentColor;
+}
+.agent-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.75rem 0.9rem;
+  margin: 0.45rem 0 0.8rem;
+  color: inherit;
+}
+.agent-card header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.9rem;
+}
+.agent-outcome {
+  margin-left: auto;
+  font-size: 0.78rem;
+}
+.agent-card p,
+.agent-account,
+.agent-card details {
+  margin: 0.4rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+.agent-account small {
+  display: block;
+}
+.agent-card summary {
+  cursor: pointer;
+}
+.agent-card ol {
+  padding-left: 1rem;
+}
+.agent-card time {
+  font-variant-numeric: tabular-nums;
+}
+.agent-card .agent-reason {
+  border-left: 2px solid currentColor;
+  padding-left: 0.5rem;
+}
+.phone-workflow h3 {
+  margin: 0.8rem 0 0.35rem;
+  font-size: 1rem;
+}
+.phone-review input {
+  width: 100%;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  color: inherit;
+  background: transparent;
+}

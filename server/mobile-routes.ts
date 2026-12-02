@@ -35,7 +35,13 @@ export function registerMobile(
     if (req.body?.action !== 'approve') throw new PublicError(400, '未知配对操作。');
     res.json(db.transaction(() => access.approve(owner, p, id, req.body.code, req.body.permission)));
   });
-  app.get('/api/mobile/:id', (req, res) => res.json(access.status(visitor(req, res), req.params.id)));
+  app.get('/api/mobile/:id', (req, res) => {
+    const phone = visitor(req, res),
+      status = access.status(phone, req.params.id);
+    if (status.phase === 'active')
+      status.revisionTask = db.revisions.latest(access.granted(phone, req.params.id).project);
+    res.json(status);
+  });
   app.post('/api/mobile/:id/claim', (req, res) =>
     res.json(db.transaction(() => access.claim(visitor(req, res), req.params.id, req.body?.secret))),
   );
@@ -56,6 +62,7 @@ export function registerMobile(
         question: r.question,
         sources: r.sources,
         finishedAt: r.finishedAt,
+        agent: r.agent,
         progress: r.trace.at(-1)?.label ?? '',
       }));
     res.json(turns);
@@ -94,7 +101,9 @@ export function registerMobile(
     wake();
     res.status(202).json(result);
   });
-  app.put('/api/mobile/:id/review', (req, res) =>
-    res.json(db.transaction(() => access.record(visitor(req, res), req.params.id, req.body ?? {}))),
-  );
+  app.put('/api/mobile/:id/review', (req, res) => {
+    const result = db.revisions.submit(db, visitor(req, res), req.params.id, req.body ?? {});
+    wake();
+    res.json(result);
+  });
 }

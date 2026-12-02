@@ -120,6 +120,17 @@ test('custom schedule creates independent chats and anchors a monthly interval a
   scheduler.tick(first.nextAt!);
   assert.equal(db.projects(owner).length, 2);
   assert.notEqual(db.workspace.schedules(owner)[0].lastProjectId, first.lastProjectId);
+  const [earlier] = db.pending();
+  assert.equal(db.pending().length,1);
+  const edition = db.editions.context(earlier.id)!;
+  assert.equal(edition.previous,null);
+  const firstSnapshot = {title:'首报',conclusion:'观察',findings:[],sources:[]};
+  db.answer(earlier,'首报',undefined,true);
+  db.editions.save(earlier.id,edition,firstSnapshot);
+  db.drain(earlier.id);
+  const [later] = db.pending();
+  assert.notEqual(earlier.projectId,later.projectId);
+  assert.deepEqual(db.editions.context(later.id)?.previous,{at:start,snapshot:firstSnapshot});
   const jan = Date.parse('2028-01-31T01:00:00Z');
   assert.equal(
     nextOccurrence(

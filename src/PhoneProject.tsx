@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, Eye, MessageCircle, Smartphone } from 'lucide-react';
 import type { PhoneStatus, PhoneTurn, Verdict } from '../shared/mobile.ts';
-import type { VersionDetail } from '../shared/types.ts';
+import { AgentCard } from './RevisionCard.tsx';
+import type { PickedElement, RevisionInput } from '../shared/revision.ts';
+import type { StateSnapshot, VersionDetail } from '../shared/types.ts';
 import { api, ApiError, errorText } from './api.ts';
 import { AppearancePicker } from './AppearancePicker.tsx';
 import { Answer, Sources } from './Answer.tsx';
@@ -15,10 +17,20 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
     [failed, setFailed] = useState(false),
     [verdict, setVerdict] = useState<Verdict>('pass'),
     [note, setNote] = useState(''),
+    [picking, setPicking] = useState(false),
+    [picked, setPicked] = useState<{ element: PickedElement; state: StateSnapshot } | null>(null),
+    [action, setAction] = useState<RevisionInput['action']>('inspect'),
+    [expectedText, setExpected] = useState(''),
     [busy, setBusy] = useState(false),
     [booted, setBooted] = useState(false),
     [attempt, retry] = useState(0);
   const host = useRef<HTMLDivElement>(null);
+  const submission = useRef({ key: '', signature: '' });
+  const pick = (element: PickedElement, state: StateSnapshot) => {
+    setPicked({ element, state });
+    setPicking(false);
+    setVerdict('changes');
+  };
   useEffect(() => {
     let live = true;
     setDetail(null);
@@ -48,14 +60,31 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
     setBusy(true);
     setError('');
     try {
-      await api('/mobile/' + id + '/review', 'PUT', {
+      if (verdict === 'changes' && !picked) return;
+      const body = {
         versionId: detail.version.id,
         verdict,
         note,
         width: Math.round(rect.width),
         height: Math.round(rect.height),
         expectedRevision: status.review?.revision ?? 0,
-      });
+        ...(verdict === 'changes' && picked
+          ? {
+              element: picked.element,
+              state: picked.state.value,
+              action,
+              expectedText,
+              zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            }
+          : {}),
+      };
+      const signature = JSON.stringify(body);
+      if (signature !== submission.current.signature)
+        submission.current = { key: crypto.randomUUID(), signature };
+      await api('/mobile/' + id + '/review', 'PUT', { ...body, requestId: submission.current.key });
+      setPicked(null);
+      setVerdict('pass');
+      setExpected('');
       setNote('');
       reload();
     } catch (e) {
@@ -76,11 +105,36 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
             预览中的业务数据供本机试用。
             {status.permission === 'control' ? '验收意见会保存到当前版本。' : ''}
           </p>
+          {status.permission === 'control' && (
+            <div className="phone-pick">
+              <button
+                type="button"
+                className="pick-button"
+                aria-pressed={picking}
+                disabled={!booted || busy}
+                onClick={() => {
+                  setPicking(!picking);
+                  setVerdict('changes');
+                }}
+              >
+                <Eye size={15} />
+                {picking ? '取消点选' : picked ? '重新点选元素' : '点选需调整的元素'}
+              </button>
+              {picking && <small role="status">轻点下方预览中的目标</small>}
+              {picked && !picking && (
+                <small>
+                  {picked.element.tag} · {picked.element.text || picked.element.selector}
+                </small>
+              )}
+            </div>
+          )}
           <div className="phone-frame" ref={host}>
             {detail ? (
               <Preview
                 data={detail}
                 historical
+                picking={picking}
+                onPick={status.permission === 'control' ? pick : undefined}
                 busy={false}
                 onStatus={noop}
                 onError={setError}
@@ -101,6 +155,20 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
           {failed && <button onClick={() => retry((n) => n + 1)}>重试</button>}
         </p>
       )}
+      {!!status.revisionTask?.length && (
+        <section className="phone-workflow">
+          <h3>最近的修订任务</h3>
+          {status.revisionTask.map((step) => (
+            <AgentCard
+              key={step.id}
+              agent={step.agent}
+              status={step.status}
+              trace={step.trace}
+              error={step.error}
+            />
+          ))}
+        </section>
+      )}
       {status.review && <ReviewReceipt review={status.review} />}
       {detail && status.permission === 'control' && (
         <form
@@ -113,11 +181,34 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
           <h3>提交 v{detail.version.number} 验收</h3>
           <label>
             验收结果
-            <select value={verdict} onChange={(e) => setVerdict(e.target.value as Verdict)}>
+            <select
+              value={verdict}
+              onChange={(e) => {
+                const v = e.target.value as Verdict;
+                setVerdict(v);
+                setPicking(v === 'changes' && !picked);
+              }}
+            >
               <option value="pass">通过</option>
               <option value="changes">需调整</option>
             </select>
           </label>
+          {verdict === 'changes' && (
+            <>
+              {!picked && <p>先在上方预览中点选需调整的元素。</p>}
+              <label>
+                复测动作
+                <select value={action} onChange={(e) => setAction(e.target.value as RevisionInput['action'])}>
+                  <option value="inspect">检查元素的文字、样式和布局</option>
+                  <option value="click">点按目标，再检查页面变化</option>
+                </select>
+              </label>
+              <label>
+                预期出现的文字（可选）
+                <input maxLength={160} value={expectedText} onChange={(e) => setExpected(e.target.value)} />
+              </label>
+            </>
+          )}
           <label>
             验收备注
             <textarea
@@ -131,10 +222,10 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
           </label>
           <button
             className="primary-action"
-            disabled={!booted || busy || (verdict === 'changes' && !note.trim())}
+            disabled={!booted || busy || (verdict === 'changes' && (!note.trim() || !picked))}
           >
             <Check size={15} />
-            保存验收结果
+            {verdict === 'changes' ? '提交需调整并创建修订任务' : '保存验收结果'}
           </button>
         </form>
       )}
@@ -317,9 +408,7 @@ export function PhoneProject({ id }: { id: string }) {
           ) : status?.phase === 'invited' ? (
             <>
               <p>
-                {secret.current
-                  ? '申请连接后，请在桌面核对配对数字。'
-                  : '请扫描桌面上当前显示的完整二维码。'}
+                {secret.current ? '申请连接后，请在桌面核对配对数字。' : '请扫描桌面上当前显示的完整二维码。'}
               </p>
               <button
                 className="primary-action"
@@ -372,7 +461,8 @@ export function PhoneProject({ id }: { id: string }) {
                 {!turns.length && <p>这里会显示本项目最近的对话。</p>}
                 {turns.map((r) => (
                   <article key={r.id}>
-                    <div className="phone-question">{r.prompt}</div>
+                    <div className="phone-question">{r.agent ? r.agent.note : r.prompt}</div>
+                    {r.agent && <AgentCard agent={r.agent} status={r.status} error={r.error} />}
                     <small>
                       {r.waiting
                         ? '排队中'

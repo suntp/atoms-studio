@@ -8,18 +8,73 @@ import { runTerminal } from './terminal.ts';
 import { checkReport, renderReport, reportReferences, reportSchema } from './reports.ts';
 import { diagnose } from './validation.ts';
 import { reportingWindow } from './delivery.ts';
+import { compareEditions, comparisonSchema, snapshot, type Comparison } from './report-editions.ts';
+import type { AnalysisReport } from './reports.ts';
 import { searchMode } from './prompt.ts';
 
 const output = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }];
 export function pluginExtensions(db: Store, scope?: string) {
   const access = (conversation: number, required: PluginId) => {
     const r = db.bound(conversation, scope);
-    if (!db.policy(r).installed.includes(required))
-      throw new Error('This plugin is disabled for this run.');
+    if (!db.policy(r).installed.includes(required)) throw new Error('This plugin is disabled for this run.');
     const delivery = db.delivery(r);
     if (delivery?.kind === 'pending' || (delivery?.kind.startsWith('report') && required !== 'deepReports'))
       throw new Error('This tool is not available during the current delivery phase.');
     return r;
+  };
+  const publish = (report: AnalysisReport, conversation: number, comparison?: Comparison) => {
+    const r = access(conversation, 'deepReports'),
+      delivery = db.delivery(r);
+    if (delivery?.kind !== 'report' && delivery?.kind !== 'report_page')
+      throw new Error('No report requested for this turn.');
+    if (r.status === 'succeeded')
+      return { output: output({ published: true }), control: { terminate: true as const } };
+    if (
+      searchMode(r.prompt, db.policy(r).installed.includes('search')) !== 'disabled' &&
+      db.researchPasses(r.id) < 2
+    )
+      return {
+        isError: true,
+        output: output({ diagnostics: ['Finish both evidence passes before publishing.'] }),
+      };
+    const refs = reportReferences(
+      db.savedLive(r.id).sources,
+      db.uploads(r.id).map((f) => f.name),
+    );
+    const problems = checkReport(report, refs);
+    if (problems.length)
+      return {
+        isError: true,
+        output: output({ diagnostics: problems, references: refs.map((s) => s.id) }),
+      };
+    const edition = db.editions.context(r.id),
+      record = snapshot(report, refs);
+    let delta;
+    try {
+      delta = edition ? compareEditions(edition, record, comparison) : [];
+    } catch (e) {
+      return { isError: true, output: output({ diagnostics: [String(e)] }) };
+    }
+    const { markdown, artifact } = renderReport(
+      report,
+      refs,
+      delivery.asOf,
+      reportingWindow(r.prompt, delivery.asOf),
+      delta,
+    );
+    const webpage = delivery.kind === 'report_page';
+    if (webpage) {
+      const diagnostics = diagnose(artifact);
+      if (diagnostics.length) return { isError: true, output: output({ diagnostics }) };
+    }
+    const versionId = db.transaction(() => {
+      db.trace(r.id, 'report-reviewed', '已核对报告结构与引用编号');
+      const version = webpage ? db.commit(r, db.stage(r, artifact), markdown) : null;
+      if (!webpage) db.answer(r, markdown, undefined, true);
+      if (edition) db.editions.save(r.id, edition, record);
+      return version;
+    });
+    return { output: output({ published: true, versionId }), control: { terminate: true as const } };
   };
   return {
     deepReports: defineExtension({
@@ -31,44 +86,15 @@ export function pluginExtensions(db: Store, scope?: string) {
             'Validate and publish the full structured analysis. Each finding separates observed evidence from interpretation. Cite supplied IDs in refs; timeline may be empty for non-temporal topics.',
           parameters: reportSchema,
           replay: 'safe',
-          execute: async (report, api) => {
-            const r = access(api.conversationId, 'deepReports'),
-              delivery = db.delivery(r);
-            if (delivery?.kind !== 'report' && delivery?.kind !== 'report_page')
-              throw new Error('No report requested for this turn.');
-            if (r.status === 'succeeded')
-              return { output: output({ published: true }), control: { terminate: true } };
-            if (searchMode(r.prompt, db.policy(r).installed.includes('search')) !== 'disabled' && db.researchPasses(r.id) < 2)
-              return { isError: true, output: output({ diagnostics: ['Finish both evidence passes before publishing.'] }) };
-            const refs = reportReferences(
-              db.savedLive(r.id).sources,
-              db.uploads(r.id).map((f) => f.name),
-            );
-            const problems = checkReport(report, refs);
-            if (problems.length)
-              return {
-                isError: true,
-                output: output({ diagnostics: problems, references: refs.map((s) => s.id) }),
-              };
-            const { markdown, artifact } = renderReport(
-              report,
-              refs,
-              delivery.asOf,
-              reportingWindow(r.prompt, delivery.asOf),
-            );
-            const webpage = delivery.kind === 'report_page';
-            if (webpage) {
-              const diagnostics = diagnose(artifact);
-              if (diagnostics.length) return { isError: true, output: output({ diagnostics }) };
-            }
-            const versionId = db.transaction(() => {
-              db.trace(r.id, 'report-reviewed', '已核对报告结构与引用编号');
-              const version = webpage ? db.commit(r, db.stage(r, artifact), markdown) : null;
-              if (!webpage) db.answer(r, markdown, undefined, true);
-              return version;
-            });
-            return { output: output({ published: true, versionId }), control: { terminate: true } };
-          },
+          execute: async (report, api) => publish(report, api.conversationId),
+        }),
+        defineTool({
+          name: 'publishReportEdition',
+          description:
+            'Publish a scheduled report and match its 1-based topics to the previous edition. Use previous=0 for new topics. Distinguish evidence from conclusions.',
+          parameters: obj({ report: reportSchema, comparison: comparisonSchema }),
+          replay: 'safe',
+          execute: async ({ report, comparison }, api) => publish(report, api.conversationId, comparison),
         }),
       ],
     }),
@@ -122,16 +148,13 @@ export function pluginExtensions(db: Store, scope?: string) {
         }),
         defineTool({
           name: 'writeFile',
-          description:
-            'Save UTF-8 text to a project-relative file. Use for documents and requested files.',
+          description: 'Save UTF-8 text to a project-relative file. Use for documents and requested files.',
           parameters: obj({ path: str(), content: str() }),
           replay: 'safe',
           execute: async ({ path, content }, api) => {
             const r = access(api.conversationId, 'files');
             const saved = db.transaction(() =>
-              db.workspace.receipt(r.id, api.callId, () =>
-                db.workspace.write(r.projectId, path, content),
-              ),
+              db.workspace.receipt(r.id, api.callId, () => db.workspace.write(r.projectId, path, content)),
             );
             db.trace(r.id, 'file-' + api.callId, '已保存文件 ' + saved.path);
             return { output: output(saved) };
@@ -151,9 +174,7 @@ export function pluginExtensions(db: Store, scope?: string) {
           execute: async ({ command }, api) => {
             const r = access(api.conversationId, 'terminal');
             const result = db.transaction(() =>
-              db.workspace.receipt(r.id, api.callId, () =>
-                runTerminal(db.workspace, r.projectId, command),
-              ),
+              db.workspace.receipt(r.id, api.callId, () => runTerminal(db.workspace, r.projectId, command)),
             );
             db.trace(
               r.id,
@@ -177,11 +198,7 @@ export function pluginExtensions(db: Store, scope?: string) {
           execute: async (_, api) => {
             const r = access(api.conversationId, 'inspection');
             const report = db.workspace.getAudit(r.baseId);
-            db.trace(
-              r.id,
-              'inspection-' + api.callId,
-              report ? '读取浏览器渲染检查' : '等待浏览器渲染检查',
-            );
+            db.trace(r.id, 'inspection-' + api.callId, report ? '读取浏览器渲染检查' : '等待浏览器渲染检查');
             return { output: output(report ?? { measured: false }) };
           },
         }),
@@ -231,8 +248,7 @@ export function pluginExtensions(db: Store, scope?: string) {
             const file = db.document(r.projectId, name);
             db.trace(r.id, 'document-' + api.callId, '读取附件 ' + file.name);
             const blocks: (TextContent | ImageContent)[] = output({ name: file.name, text: file.text });
-            if (file.image)
-              blocks.push({ type: 'image', data: file.image.data, mimeType: file.image.mime });
+            if (file.image) blocks.push({ type: 'image', data: file.image.data, mimeType: file.image.mime });
             return { output: blocks };
           },
         }),

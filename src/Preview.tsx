@@ -2,32 +2,21 @@ import type { UiAudit } from '../shared/workbench.ts';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { VersionDetail, StateSnapshot, VisualEdit } from '../shared/types.ts';
 import { api, errorText } from './api.ts';
-import runtime from './preview-runtime.js?raw';
+import runtime from '../shared/preview-runtime.js?raw';
 
 import visualLayer from '../shared/visual-layer.js?raw';
-import frameEditor from './frame-editor.js?raw';
+import frameEditor from '../shared/frame-editor.js?raw';
 import { PreviewEditor, type Selection, type EditMode } from './PreviewEditor.tsx';
 import { validEdits } from '../shared/visual.ts';
 
-function frameDocument(v: VersionDetail) {
-  const nonce = crypto.randomUUID().replaceAll('-', '');
-  const data = JSON.stringify({
-    html: v.artifact.html,
-    css: v.artifact.css,
-    js: v.artifact.js,
-    edits: v.artifact.source?.edits ?? [],
-  })
-    .replace(/</g, '\\u003c')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-  const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`;
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:where(:root){color-scheme:light;color:CanvasText}*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">const installVisualLayer = ${visualLayer};
-const installFrameEditor = ${frameEditor};
-${runtime}</script></body></html>`;
-}
+import { frameDocument } from '../shared/frame.ts';
+import type { PickedElement } from '../shared/revision.ts';
+import { validSelector } from '../shared/visual.ts';
 export type PreviewControl = { flush: () => Promise<void>; inspect: () => void };
 type Props = {
   onReady?: () => void;
+  picking?: boolean;
+  onPick?: (p: PickedElement, state: StateSnapshot) => void;
   inspection: boolean;
   busy: boolean;
   onSaved: () => Promise<void>;
@@ -38,7 +27,19 @@ type Props = {
   onError: (s: string) => void;
 };
 export const Preview = forwardRef<PreviewControl, Props>(function Preview(
-  { data, historical, onStatus, onError, inspection, onAudit, busy, onSaved, onReady },
+  {
+    data,
+    historical,
+    onStatus,
+    onError,
+    inspection,
+    onAudit,
+    busy,
+    onSaved,
+    onReady,
+    picking = false,
+    onPick,
+  },
   ref,
 ) {
   const initial = data.artifact.source?.edits ?? [];
@@ -99,8 +100,11 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
   }
   const holder = useRef<HTMLDivElement>(null),
     flush = useRef<() => Promise<void>>(() => Promise.resolve());
-  const callbacks = useRef({ onStatus, onError, inspection, onAudit, onReady });
-  callbacks.current = { onStatus, onError, inspection, onAudit, onReady };
+  const callbacks = useRef({ onStatus, onError, inspection, onAudit, onReady, onPick, picking });
+  callbacks.current = { onStatus, onError, inspection, onAudit, onReady, onPick, picking };
+  useEffect(() => {
+    if (onPick) port.current?.postMessage({ type: 'edit-mode', mode: picking ? 'pick' : 'off' });
+  }, [picking, !!onPick]);
   const inspect = useRef<() => void>(() => {});
   useImperativeHandle(ref, () => ({ flush: () => flush.current(), inspect: () => inspect.current() }), []);
   useEffect(() => {
@@ -147,7 +151,19 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
     channel.port1.onmessage = async ({ data: m }) => {
       if (closed || !m || typeof m !== 'object') return;
       if (m.type === 'selection') {
-        if (Array.isArray(m.items)) setSelected(m.items.slice(0, 80));
+        if (callbacks.current.onPick) {
+          const item = m.items?.[0];
+          if (
+            callbacks.current.picking &&
+            validSelector(item?.selector) &&
+            typeof item.tag === 'string' &&
+            typeof item.text === 'string'
+          )
+            callbacks.current.onPick(
+              { selector: item.selector, tag: item.tag, text: item.text.slice(0, 160) },
+              snapshot,
+            );
+        } else if (Array.isArray(m.items)) setSelected(m.items.slice(0, 80));
         return;
       }
       if (m.type === 'edit-text-begin' && modeRef.current === 'text') {
@@ -172,7 +188,10 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
       }
       if (m.type === 'booted') {
         callbacks.current.onReady?.();
-        channel.port1.postMessage({ type: 'edit-mode', mode: modeRef.current });
+        channel.port1.postMessage({
+          type: 'edit-mode',
+          mode: callbacks.current.picking ? 'pick' : modeRef.current,
+        });
         inspect.current();
         return;
       }
@@ -237,7 +256,7 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
       connected = true;
       frame.contentWindow?.postMessage({ type: 'atoms-connect' }, '*', [channel.port2]);
     };
-    frame.srcdoc = frameDocument(data);
+    frame.srcdoc = frameDocument(data.artifact, runtime, frameEditor, visualLayer);
     host.replaceChildren(frame);
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const resize = new ResizeObserver(() => {

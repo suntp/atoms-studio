@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
+import { Revisions } from './revisions.ts';
+import { ReportEditions } from './report-editions.ts';
 import { MobileAccess } from './mobile.ts';
 import { WorkspaceData, uploadsOf } from './workspace-data.ts';
 import { countText } from './tokens.ts';
@@ -102,6 +104,8 @@ export class Store {
   private db: DatabaseSync;
   readonly workspace: WorkspaceData;
   readonly mobile: MobileAccess;
+  readonly revisions: Revisions;
+  readonly editions: ReportEditions;
   private readonly meterCache = new Map<
     string,
     { key: string; window: number; plan: Omit<NextContext, 'setup'> }
@@ -112,6 +116,8 @@ export class Store {
     this.db = new DatabaseSync(path ?? join(config.directory, 'atoms.sqlite'));
     this.workspace = new WorkspaceData(this.db);
     this.mobile = new MobileAccess(this.db);
+    this.revisions = new Revisions(this.db);
+    this.editions = new ReportEditions(this.db);
     this.events.setMaxListeners(0);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
     if (!this.one<{ user_version: number }>('PRAGMA user_version')?.user_version) {
@@ -144,6 +150,11 @@ export class Store {
         this.db.exec('PRAGMA user_version=5');
       });
     }
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 5)
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v6.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=6');
+      });
   }
   close() {
     this.db.close();
@@ -240,7 +251,10 @@ export class Store {
     );
     const more = rows.length > 32;
     if (more) rows.pop();
-    return { items: rows.map(fromRow).reverse(), next: more ? rows.at(-1)!.id : null };
+    return {
+      items: rows.map((r) => ({ ...fromRow(r), agent: this.revisions.agent(r.id) })).reverse(),
+      next: more ? rows.at(-1)!.id : null,
+    };
   }
   versionHistory(visitor: string, id: string, before = '') {
     this.project(visitor, id);
@@ -288,7 +302,7 @@ export class Store {
       id,
     );
     if (!r) throw new PublicError(404, '找不到这次生成。');
-    return fromRow(r);
+    return { ...fromRow(r), agent: this.revisions.agent(r.id) };
   }
   version(visitor: string, id: string): VersionDetail {
     const v = this.one<
@@ -478,10 +492,7 @@ export class Store {
         throw new PublicError(409, '请先启用附件解析插件。');
       if (
         uploads.length &&
-        this.count(
-          'SELECT COALESCE(SUM(length(uploads_json)),0) n FROM runs WHERE project_id=?',
-          projectId,
-        ) +
+        this.count('SELECT COALESCE(SUM(length(uploads_json)),0) n FROM runs WHERE project_id=?', projectId) +
           encoded.length >
           16_000_000
       )
@@ -517,7 +528,10 @@ export class Store {
   }
   pending() {
     return this.rows<Work>(
-      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE drained=0 AND r.waiting=0 ORDER BY r.created_at,r.rowid`,
+      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.drained=0 AND r.waiting=0 AND NOT EXISTS (
+         SELECT 1 FROM schedule_runs cur JOIN schedule_runs older ON older.schedule_id=cur.schedule_id
+         JOIN runs prev ON prev.id=older.run_id WHERE cur.run_id=r.id AND prev.drained=0 AND prev.rowid<r.rowid
+       ) ORDER BY r.created_at,r.rowid`,
     );
   }
   bound(conversationId: number, scope?: string): Work {
@@ -825,12 +839,7 @@ export class Store {
             r.baseId,
           )!.state_json
         : '{}';
-      this.exec(
-        'INSERT INTO preview_state(version_id,state_json,updated_at) VALUES(?,?,?)',
-        id,
-        initial,
-        at,
-      );
+      this.exec('INSERT INTO preview_state(version_id,state_json,updated_at) VALUES(?,?,?)', id, initial, at);
       this.exec(
         'UPDATE projects SET current_version_id=?,title=?,updated_at=? WHERE id=?',
         id,
@@ -857,6 +866,7 @@ export class Store {
       if (!row) return;
       if (row.status !== 'succeeded' && row.status !== 'failed') {
         const message = reason ?? '模型结束了本轮，但没有返回完整回复或应用。请缩小范围后重试。';
+        this.revisions.conclude(id, 'inconclusive', message);
         this.trace(id, 'failed', message);
         this.exec(
           "UPDATE runs SET status='failed',error_message=?,finished_at=? WHERE id=?",

@@ -1,16 +1,16 @@
 import type { VisualEdit } from './types.ts';
 export const shadows = ['none', '0 2px 6px #0002', '0 6px 18px #0003', '0 14px 36px #0004'] as const;
 const selector = /^#app(?: #[A-Za-z_][\w-]*)?(?: > [a-z][a-z0-9-]*:nth-of-type\([1-9]\d{0,3}\))*$/;
+export function validSelector(s: unknown): s is string {
+  return typeof s === 'string' && s.length > 4 && s.length <= 700 && selector.test(s);
+}
 export function validEdits(value: unknown): value is VisualEdit[] {
   if (!Array.isArray(value) || value.length > 120 || JSON.stringify(value).length > 30000) return false;
   const seen = new Set<string>();
   for (const p of value) {
     if (
       !p ||
-      typeof p.selector !== 'string' ||
-      p.selector.length <= 4 ||
-      p.selector.length > 700 ||
-      !selector.test(p.selector) ||
+      !validSelector(p.selector) ||
       seen.has(p.selector)
     )
       return false;

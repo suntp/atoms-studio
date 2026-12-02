@@ -20,6 +20,7 @@ import {
 import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, ApiError, errorText, shortDate } from './api.ts';
+import { AgentCard } from './RevisionCard.tsx';
 import { MobilePairing } from './MobilePairing.tsx';
 import { RunTiming } from './RunTiming.tsx';
 import { Answer, Sources } from './Answer.tsx';
@@ -399,37 +400,46 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
           {detail?.runs.map((run) => (
             <article className="chat-turn" key={run.id}>
               <div className="chat-meta">
-                你 <time>{shortDate(run.createdAt)}</time>
+                {run.agent ? '手机修订任务' : '你'} <time>{shortDate(run.createdAt)}</time>
               </div>
               <div className="user-bubble">
-                {run.prompt}
+                {run.agent ? run.agent.note : run.prompt}
                 {run.attachments?.length > 0 && <small>{run.attachments.join(' · ')}</small>}
               </div>
               <div className="assistant-name">
                 <img src="/mark.svg" alt="" />
-                {run.manual ? '网页编辑' : 'Atoms'}{' '}
+                {run.agent
+                  ? run.agent.role === 'builder'
+                    ? '构建 Agent'
+                    : '验收 Agent'
+                  : run.manual
+                    ? '网页编辑'
+                    : 'Atoms'}{' '}
                 <small>{run.manual ? '手动保存' : MODEL_NAMES[run.model]}</small>
               </div>
-              <div className={'run-result ' + (run.status === 'failed' ? 'is-error' : '')} role="status">
-                {run.status === 'failed' ? (
-                  <CircleAlert size={15} />
-                ) : run.status === 'succeeded' ? (
-                  <CheckCircle2 size={15} />
-                ) : (
-                  <LoaderCircle size={15} className="spin" />
-                )}
-                <b>
-                  {run.status === 'succeeded'
-                    ? run.kind === 'clarify'
-                      ? '等待澄清'
-                      : run.kind === 'report'
-                        ? '深度报告已完成'
-                        : run.kind === 'chat'
-                          ? '已回复'
-                          : '已生成'
-                    : stages[run.status]}
-                </b>
-              </div>
+              {run.agent && <AgentCard agent={run.agent} status={run.status} error={run.error} />}
+              {!run.agent && (
+                <div className={'run-result ' + (run.status === 'failed' ? 'is-error' : '')} role="status">
+                  {run.status === 'failed' ? (
+                    <CircleAlert size={15} />
+                  ) : run.status === 'succeeded' ? (
+                    <CheckCircle2 size={15} />
+                  ) : (
+                    <LoaderCircle size={15} className="spin" />
+                  )}
+                  <b>
+                    {run.status === 'succeeded'
+                      ? run.kind === 'clarify'
+                        ? '等待澄清'
+                        : run.kind === 'report'
+                          ? '深度报告已完成'
+                          : run.kind === 'chat'
+                            ? '已回复'
+                            : '已生成'
+                      : stages[run.status]}
+                  </b>
+                </div>
+              )}
               <RunTiming run={run} />
               <details
                 key={run.id + (terminal(run.status) ? '-done' : '-live')}
@@ -482,7 +492,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                   <ArrowDown size={12} />
                 </button>
               )}
-              {run.status === 'failed' && (
+              {run.status === 'failed' && !run.agent && (
                 <button
                   className="version-link"
                   onClick={() => {

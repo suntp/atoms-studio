@@ -193,6 +193,7 @@ export class MobileAccess {
       height?: unknown;
       expectedRevision?: unknown;
     },
+    newRevision = false,
   ) {
     const row = this.granted(phone, id, true),
       { versionId, verdict, note, width, height, expectedRevision } = body;
@@ -212,7 +213,7 @@ export class MobileAccess {
       throw new PublicError(400, '请打开预览并填写有效的验收结果，需调整时请说明原因（最多 500 字）。');
     const prior = this.review(row.versionId);
     if (
-      prior?.verdict === verdict &&
+      !newRevision && prior?.verdict === verdict &&
       prior.note === note.trim() &&
       prior.width === width &&
       prior.height === height

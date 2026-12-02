@@ -52,6 +52,7 @@ export type Run = {
   question: Question | null;
   revision: number;
   attachments: string[];
+  agent?: import('./revision.ts').AgentReceipt;
 };
 export type Project = {
   id: string;

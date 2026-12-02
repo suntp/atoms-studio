@@ -19,6 +19,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { ProviderEvents } from './provider-events.ts';
 import { pluginExtensions } from './extensions.ts';
+import { verifierExtension, verificationInstructions } from './verification.ts';
 import { prepareRequest } from './agent-request.ts';
 import { decide, routingTool } from './delivery.ts';
 import { config, providerModels, PublicError } from './config.ts';
@@ -90,6 +91,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     execute: async ({ part }, api) => {
       const r = db.bound(api.conversationId, scope),
         base = db.base(r);
+      db.revisions.tool(r.id, api.callId, 'readVersion');
       db.trace(r.id, 'read', '已读取项目基线', 'generating');
       if (!base) return { output: toolText({ initial: true }) };
       if (base.source) {
@@ -117,6 +119,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     replay: 'safe',
     execute: async (a, api) => {
       const r = pageWork(api.conversationId);
+      db.revisions.tool(r.id, api.callId, 'checkApp');
       if (r.status === 'failed' || r.status === 'succeeded')
         return {
           isError: true,
@@ -154,7 +157,9 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     parameters: obj({ candidateId: str() }),
     replay: 'safe',
     execute: async ({ candidateId }, api) => {
-      const versionId = db.commit(pageWork(api.conversationId), candidateId);
+      const r = pageWork(api.conversationId);
+      db.revisions.tool(r.id, api.callId, 'commitApp');
+      const versionId = db.commit(r, candidateId);
       return { output: toolText({ versionId }), control: { terminate: true } };
     },
   });
@@ -234,16 +239,17 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
 export async function createWorker(db: Store) {
   const events = new ProviderEvents(db),
     open = new Set<Harness>();
-  async function openRuntime(scope?: string) {
+  async function openRuntime(scope?: string, verify?: Work) {
     const directory = scope ? join(config.directory, 'agents', scope) : config.directory;
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const runtimePath = verify ? join(directory, 'acceptance', verify.id) : directory;
+    mkdirSync(runtimePath, { recursive: true, mode: 0o700 });
     const registry = createRegistry(),
-      core = extensions(db, events, scope),
+      core = verify ? verifierExtension(db, verify, events) : extensions(db, events, scope),
       addons = pluginExtensions(db, scope);
     registry.install(core);
-    for (const ext of Object.values(addons)) registry.install(ext);
+    if (!verify) for (const ext of Object.values(addons)) registry.install(ext);
     const harness = await Harness.open(
-      await openNodeSqliteStorage(join(directory, 'pi-runtime.sqlite')),
+      await openNodeSqliteStorage(join(runtimePath, 'pi-runtime.sqlite')),
       {
         models: providerModels,
         registry,
@@ -266,8 +272,19 @@ export async function createWorker(db: Store) {
   let closing = false;
   async function execute(r: Work) {
     db.startRun(r.id);
+    const ticket = db.revisions.ticket(r.id),
+      verifying = ticket?.verify === r.id;
+    if (ticket && (r.status === 'succeeded' || r.status === 'failed')) {
+      db.drain(r.id);
+      return;
+    }
+    if (ticket && !verifying && ticket.source !== r.baseId)
+      throw new PublicError(409, '点选后项目基线已变化。请在最新版本重新点选。');
+    if (verifying && !ticket.candidate) throw new PublicError(409, '构建未产生候选版本，本次未执行复测。');
     const isolated = r.scope === 'project',
-      bundle = await (isolated ? openRuntime(r.projectId) : (legacy ??= openRuntime()));
+      bundle = await (isolated
+        ? openRuntime(r.projectId, verifying ? r : undefined)
+        : (legacy ??= openRuntime()));
     const { harness, core, addons } = bundle;
     if (closing) {
       if (open.delete(harness)) await harness.close(ctx);
@@ -277,27 +294,43 @@ export async function createWorker(db: Store) {
       const profile = db.policy(r);
       const settings = {
         model: { provider: 'openai', modelId: r.model },
-        instructions: agentInstructions(profile.installed, profile.skills),
+        instructions: verifying
+          ? verificationInstructions
+          : agentInstructions(profile.installed, profile.skills),
         extensions: [
           core,
           ...Object.entries(addons)
-            .filter(([id]) => profile.installed.some((k) => k === id))
+            .filter(([id]) => !verifying && profile.installed.some((k) => k === id))
             .map(([, ext]) => ext),
         ],
         maxTurns: config.maxCalls,
         thinkingLevel: profile.effort,
       };
+      const conversationId = verifying ? ticket.conversation : r.conversationId;
       const conversation =
-        r.conversationId === null
+        conversationId === null
           ? await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: settings }, ctx)
-          : await harness.conversation(r.conversationId as Parameters<typeof harness.conversation>[0], ctx);
+          : await harness.conversation(conversationId as Parameters<typeof harness.conversation>[0], ctx);
       if (!conversation) throw new Error('Conversation unavailable');
-      if (r.conversationId === null) db.conversation(r.projectId, conversation.id, isolated);
+      if (conversationId === null) {
+        if (verifying) db.revisions.conversation(r.id, conversation.id);
+        else db.conversation(r.projectId, conversation.id, isolated);
+      }
       if (r.submissionId === null) await conversation.configure(settings, ctx);
-      const files = db.uploads(r.id);
+      const files = verifying ? [] : db.uploads(r.id);
       const prompt = runPrompt(
         r.id,
-        db.envelope(r.projectId, r.baseId, r.id, r.prompt, files, profile.context),
+        verifying
+          ? JSON.stringify({
+              note: ticket.note,
+              element: JSON.parse(ticket.input).element,
+              action: JSON.parse(ticket.input).action,
+              expectedText: JSON.parse(ticket.input).expectedText,
+              viewport: [ticket.width, ticket.height],
+              source: ticket.base,
+              candidate: ticket.number,
+            })
+          : db.envelope(r.projectId, r.baseId, r.id, r.prompt, files, profile.context),
       );
       const content: (TextContent | ImageContent)[] = [
         { type: 'text', text: prompt },
@@ -322,9 +355,7 @@ export async function createWorker(db: Store) {
       if (!closing)
         db.drain(
           r.id,
-          finished.status === 'unanswered'
-            ? readableFailure([finished.reason, finished.detail])
-            : undefined,
+          finished.status === 'unanswered' ? readableFailure([finished.reason, finished.detail]) : undefined,
         );
     } finally {
       if (isolated && open.delete(harness)) await harness.close(ctx);
