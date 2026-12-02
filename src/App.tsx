@@ -339,6 +339,7 @@ export default function App() {
           </div>
         ) : control ? (
           <ControlRoom
+            refresh={refreshList}
             key={route}
             page={route as ControlPage}
             prefs={prefs}

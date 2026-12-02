@@ -16,6 +16,7 @@ type Props = {
   catalog: Catalog;
   disabled: boolean;
   compact?: boolean;
+  queue?: boolean;
   onSubmit: () => void;
   focusTick?: number;
   meter?: ContextMeter;
@@ -34,6 +35,7 @@ export function Composer({
   catalog,
   disabled,
   compact = false,
+  queue = false,
   onSubmit,
   focusTick = 0,
   meter,
@@ -74,9 +76,7 @@ export function Composer({
       });
     };
     place();
-    popup.current
-      ?.querySelector<HTMLButtonElement>('[aria-checked=true]')
-      ?.focus({ preventScroll: true });
+    popup.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus({ preventScroll: true });
     const outside = (e: PointerEvent) => {
       if (!btn.current?.contains(e.target as Node) && !popup.current?.contains(e.target as Node))
         setMenu(false);
@@ -90,25 +90,45 @@ export function Composer({
       window.removeEventListener('scroll', place, true);
     };
   }, [menu]);
-  async function attach(selected: FileList | null) {
-    if (!selected) return;
+  const attached = useRef(files),
+    chain = useRef(Promise.resolve()),
+    outstanding = useRef(0);
+  attached.current = files;
+  function attach(selected: FileList | File[] | null, clipboard = false) {
+    if (!selected?.length || disabled) return;
+    const batch = Array.from(selected);
     setProcessing(true);
     setError('');
-    try {
-      const { parseAttachment } = await import('./attachments.ts');
-      const next = [...files];
-      for (const file of Array.from(selected)) {
-        next.push(...(await parseAttachment(file)));
-        if (next.length > 4) throw new Error('每次最多加入四份附件或扫描页。');
-      }
-      if (new Set(next.map((f) => f.name)).size !== next.length) throw new Error('附件名称重复。');
-      setFiles(next);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setProcessing(false);
-      if (upload.current) upload.current.value = '';
-    }
+    outstanding.current++;
+    chain.current = chain.current
+      .then(async () => {
+        const { parseAttachment } = await import('./attachments.ts');
+        const added: Upload[] = [];
+        for (const item of batch) {
+          const file = clipboard
+            ? new File(
+                [item],
+                '粘贴图片-' +
+                  crypto.randomUUID().slice(0, 8) +
+                  '.' +
+                  (item.type === 'image/jpeg' ? 'jpg' : item.type.split('/')[1]),
+                { type: item.type },
+              )
+            : item;
+          added.push(...(await parseAttachment(file)));
+        }
+        const next = [...attached.current, ...added];
+        if (next.length > 4) throw Error('每次最多加入四份附件或扫描页。');
+        if (new Set(next.map((f) => f.name)).size !== next.length) throw Error('附件名称重复。');
+        attached.current = next;
+        setFiles(next);
+      })
+      .catch((e) => setError(errorText(e)))
+      .finally(() => {
+        outstanding.current--;
+        if (!outstanding.current) setProcessing(false);
+        if (upload.current) upload.current.value = '';
+      });
   }
   const ready =
     (!!value.trim() || files.length > 0) && !disabled && !processing && !!catalog.available.length;
@@ -122,6 +142,20 @@ export function Composer({
     >
       <textarea
         ref={field}
+        disabled={disabled}
+        onPaste={(e) => {
+          const images = Array.from(e.clipboardData.items)
+            .filter((x) => x.kind === 'file' && x.type.startsWith('image/'))
+            .map((x) => x.getAsFile())
+            .filter((f): f is File => f !== null);
+          if (!images.length) return;
+          if (!e.clipboardData.getData('text/plain')) e.preventDefault();
+          if (!documents) {
+            setError('请先在插件市场启用附件解析。');
+            return;
+          }
+          attach(images, true);
+        }}
         aria-label={compact ? '继续修改应用' : '应用需求'}
         maxLength={3000}
         rows={compact ? 2 : 3}
@@ -146,6 +180,14 @@ export function Composer({
               onClick={() => setFiles(files.filter((x) => x !== f))}
               aria-label={'移除 ' + f.name}
             >
+              {f.image && (
+                <img
+                  alt=""
+                  width="28"
+                  height="24"
+                  src={'data:' + f.image.mime + ';base64,' + f.image.data}
+                />
+              )}{' '}
               {f.name}
               <X size={12} />
             </button>
@@ -219,10 +261,10 @@ export function Composer({
             type="submit"
             className="send-button"
             disabled={!ready}
-            aria-label={compact ? '发送消息' : '发送需求'}
+            aria-label={queue ? '加入队列' : compact ? '发送消息' : '发送需求'}
           >
             {disabled ? <LoaderCircle className="spin" size={16} /> : <ArrowUp size={17} />}
-            <span>{compact ? '发送' : '发送需求'}</span>
+            <span>{queue ? '加入队列' : compact ? '发送' : '发送需求'}</span>
           </button>
         </div>
       </div>

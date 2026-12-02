@@ -5,6 +5,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { catalog, config, PublicError, resolveModel } from './config.ts';
 import { createWorker } from './agent.ts';
 import { Store } from './store.ts';
+import { marketRepo, catalogEntries, remoteDocs } from './market.ts';
 import { startScheduler } from './scheduler.ts';
 import { runTerminal } from './terminal.ts';
 import { terminal } from '../shared/types.ts';
@@ -88,14 +89,60 @@ app.get('/api/bootstrap', (req, res) => {
   });
 });
 app.get('/api/settings', (req, res) => res.json(db.workspace.preferences(visitor(req, res))));
-app.put('/api/settings', (req, res) =>
-  res.json(db.workspace.savePreferences(visitor(req, res), req.body)),
-);
+app.put('/api/settings', (req, res) => res.json(db.workspace.savePreferences(visitor(req, res), req.body)));
 app.get('/api/usage', (req, res) => res.json(db.workspace.usage(visitor(req, res))));
+app.get('/api/market', (req, res) => res.json(db.workspace.market.shelf(visitor(req, res))));
+app.get('/api/market/catalog', async (req, res) => {
+  const owner = visitor(req, res),
+    repo = marketRepo(req.query.repo);
+  db.workspace.market.requireSource(owner, repo);
+  res.json(await catalogEntries(repo));
+});
+app.put('/api/market/sources', async (req, res) => {
+  const owner = visitor(req, res),
+    repo = marketRepo(req.body?.repo);
+  if (typeof req.body?.enabled !== 'boolean') throw new PublicError(400, '请选择市场状态。');
+  if (req.body.enabled) await catalogEntries(repo);
+  db.workspace.market.source(owner, repo, req.body.enabled);
+  res.json(db.workspace.market.shelf(owner));
+});
+app.get('/api/market/documents', async (req, res) => {
+  const owner = visitor(req, res),
+    repo = marketRepo(req.query.repo);
+  db.workspace.market.requireSource(owner, repo);
+  res.json(await remoteDocs(repo, textField(req.query.plugin, 100, '插件名')));
+});
+app.put('/api/market/install', async (req, res) => {
+  const owner = visitor(req, res),
+    repo = marketRepo(req.body?.repo);
+  db.workspace.market.requireSource(owner, repo);
+  const plugin = textField(req.body.plugin, 100, '插件名'),
+    docs = await remoteDocs(repo, plugin),
+    doc = docs.find((d) => d.id === req.body.id);
+  if (!doc) throw new PublicError(404, '未找到所选技能。');
+  db.workspace.market.requireSource(owner, repo);
+  db.workspace.market.save(owner, doc, repo + '/' + plugin);
+  res.json(db.workspace.market.shelf(owner));
+});
+app.put('/api/market/custom', (req, res) => {
+  const owner = visitor(req, res);
+  db.workspace.market.save(owner, req.body, 'custom');
+  res.json(db.workspace.market.shelf(owner));
+});
+app.put('/api/market/skills/:id', (req, res) => {
+  const owner = visitor(req, res);
+  db.workspace.market.change(owner, req.params.id, req.body?.action);
+  res.json(db.workspace.market.shelf(owner));
+});
+app.get('/api/schedule-notices', (req, res) => res.json(db.workspace.scheduleNotices(visitor(req, res))));
 app.get('/api/schedules', (req, res) => res.json(db.workspace.schedules(visitor(req, res))));
 app.post('/api/schedules', (req, res) => {
   const owner = visitor(req, res);
-  if (!req.body || typeof req.body.projectId !== 'string' || typeof req.body.prompt !== 'string')
+  if (
+    !req.body ||
+    (req.body.target !== 'new' && typeof req.body.projectId !== 'string') ||
+    typeof req.body.prompt !== 'string'
+  )
     throw new PublicError(400, '请填写任务和所属项目。');
   db.workspace.schedule(
     owner,
@@ -140,6 +187,7 @@ app.post('/api/projects/:id/runs', (req, res) => {
     model: resolveModel(choice, db.workspace.preferences(v).defaultModel),
     prompt,
     uploads: b.uploads,
+    enqueue: b.enqueue === true,
     outputMode: b.outputMode,
     timeZone: b.timeZone,
   });
@@ -221,6 +269,15 @@ app.put('/api/versions/:id/inspection', (req, res) => {
   res.json(db.workspace.audit(req.params.id, req.body));
 });
 app.get('/api/versions/:id', (req, res) => res.json(db.version(visitor(req, res), req.params.id)));
+app.post('/api/versions/:id/edits', (req, res) => {
+  const id = db.editPreview(
+    visitor(req, res),
+    req.params.id,
+    textField(req.body?.requestId, 80, '请求标识'),
+    req.body?.edits,
+  );
+  res.status(201).json({ versionId: id });
+});
 app.put('/api/versions/:id/state', (req, res) => {
   const b = req.body ?? {};
   if (!Object.hasOwn(b, 'value') || !Number.isSafeInteger(b.expectedRev) || b.expectedRev < 0)
@@ -249,8 +306,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
       : typeof err === 'object' && err && 'status' in err && [400, 413].includes(Number(err.status))
         ? Number(err.status)
         : 500;
-  if (status === 500)
-    console.error('Unhandled request error', err instanceof Error ? err.name : 'unknown');
+  if (status === 500) console.error('Unhandled request error', err instanceof Error ? err.name : 'unknown');
   res.status(status).json({
     error:
       err instanceof PublicError

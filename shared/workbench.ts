@@ -12,6 +12,7 @@ export type Preferences = {
   defaultModel: ModelId;
   models: Record<ModelId, ModelPolicy>;
   installed: PluginId[];
+  skills?: AgentSkill[];
 };
 export const plugins = [
   {
@@ -78,7 +79,8 @@ export const defaultPreferences = (): Preferences => ({
   },
   installed: plugins.filter((p) => p.id !== 'statistics').map((p) => p.id),
 });
-export type Profile = ModelPolicy & { installed: PluginId[] };
+export type AgentSkill = { id: string; name: string; description: string; instructions: string };
+export type Profile = ModelPolicy & { installed: PluginId[]; skills?: AgentSkill[] };
 export type LinkSource = { title: string; url: string };
 export type Question = { question: string; options: string[] };
 export type UsageRow = {
@@ -152,15 +154,19 @@ export type UiAudit = {
 };
 export type ScheduleSpec = {
   projectId: string;
+  target?: 'existing' | 'new';
+  notification?: 'important' | 'all' | 'none';
+  every?: number;
   prompt: string;
   model: ModelId | 'default';
-  frequency: 'once' | 'hourly' | 'daily' | 'weekly';
+  frequency: 'once' | 'minutely' | 'hourly' | 'daily' | 'weekly' | 'monthly';
   start: number;
   zone: string;
 };
 export type Schedule = ScheduleSpec & {
   id: string;
   projectTitle: string;
+  lastProjectId: string | null;
   enabled: boolean;
   nextAt: number | null;
   lastAt: number | null;
@@ -173,3 +179,11 @@ export const tokenLabel = (n: number) =>
     : n >= 1000
       ? Number((n / 1000).toFixed(1)) + 'K'
       : String(n);
+
+export type ScheduleNotice = {
+  id: string;
+  projectId: string;
+  prompt: string;
+  status: string;
+  finishedAt: number;
+};

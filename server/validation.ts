@@ -20,15 +20,15 @@ function inspectElement(node: DefaultTreeAdapterTypes.Element, issues: Set<strin
     if (!allowedAttributes.has(attr.name) && !/^(aria|data)-[\w-]+$/.test(attr.name))
       issues.add(`HTML 属性 ${attr.name} 不受支持`);
     if (attr.name === 'href' && !attr.value.startsWith('#')) issues.add('导航链接只支持页内锚点');
-    if (attr.name === 'style' && /url\s*\(|@import/i.test(attr.value))
-      issues.add('内联样式须使用本地 CSS');
+    if (attr.name === 'style' && /url\s*\(|@import/i.test(attr.value)) issues.add('内联样式须使用本地 CSS');
   }
 }
 export function diagnose(a: Artifact): string[] {
   const issues = new Set<string>();
   if (!a.title.trim() || a.title.length > 80 || a.summary.length > 600) issues.add('标题或摘要超出限制');
   if (!a.html.trim()) issues.add('需要可预览的页面内容');
-  if (Buffer.byteLength(JSON.stringify(a)) > 80_000) return ['候选超过 80 KB，请缩小本轮改动'];
+  if (Buffer.byteLength(JSON.stringify([a.title, a.summary, a.html, a.css, a.js])) > 80_000)
+    return ['候选超过 80 KB，请缩小本轮改动'];
   const fragment = parseFragment(a.html);
   if (!fragment.childNodes.some((node) => 'tagName' in node)) issues.add('HTML 缺少可见元素');
   const nodes = [...fragment.childNodes];
@@ -43,15 +43,19 @@ export function diagnose(a: Artifact): string[] {
   try {
     parse(a.js, { ecmaVersion: 'latest', sourceType: 'script' });
   } catch (error) {
-    issues.add(
-      `JavaScript 语法错误：${error instanceof Error ? error.message.slice(0, 160) : '无法解析'}`,
-    );
+    issues.add(`JavaScript 语法错误：${error instanceof Error ? error.message.slice(0, 160) : '无法解析'}`);
   }
   return [...issues].slice(0, 8);
 }
 export function artifactHash(a: Artifact) {
   return createHash('sha256')
-    .update(JSON.stringify([a.title, a.summary, a.html, a.css, a.js]))
+    .update(
+      JSON.stringify(
+        a.source
+          ? [a.title, a.summary, a.html, a.css, a.js, a.source]
+          : [a.title, a.summary, a.html, a.css, a.js],
+      ),
+    )
     .digest('hex');
 }
 export function stateJson(value: Json) {

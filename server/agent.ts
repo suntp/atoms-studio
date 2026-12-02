@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { obj, str } from '@earendil-works/pi-schema';
+import { arr, obj, str } from '@earendil-works/pi-schema';
 import {
   createRegistry,
   defineExtension,
@@ -23,6 +23,7 @@ import { prepareRequest } from './agent-request.ts';
 import { decide, routingTool } from './delivery.ts';
 import { config, providerModels, PublicError } from './config.ts';
 import { Store, type Work } from './store.ts';
+import { compileProject, applicationFiles } from './source-project.ts';
 import { diagnose } from './validation.ts';
 
 import { agentInstructions, runPrompt } from './prompt.ts';
@@ -72,7 +73,8 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     execute: async ({ message }, api) => {
       const r = db.bound(api.conversationId, scope);
       const delivery = db.delivery(r);
-      if (delivery && delivery.kind !== 'page' && delivery.kind !== 'reply') throw new Error('Progress for research is published by the host.');
+      if (delivery && delivery.kind !== 'page' && delivery.kind !== 'reply')
+        throw new Error('Progress for research is published by the host.');
       const note = message.trim().slice(0, 260);
       if (!note) throw new Error('Empty progress update');
       db.trace(r.id, 'plan-' + api.callId, note);
@@ -81,7 +83,8 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
   });
   const readVersion = defineTool({
     name: 'readVersion',
-    description: 'Read the authorized baseline. Set part to all, html, css or js.',
+    description:
+      'Read the authorized baseline source tree. Use all for application files or a source file path.',
     parameters: obj({ part: str() }),
     replay: 'safe',
     execute: async ({ part }, api) => {
@@ -89,6 +92,13 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
         base = db.base(r);
       db.trace(r.id, 'read', '已读取项目基线', 'generating');
       if (!base) return { output: toolText({ initial: true }) };
+      if (base.source) {
+        const files = applicationFiles(base.source);
+        if (part === 'all')
+          return { output: toolText({ title: base.title, files, visualEdits: base.source.edits }) };
+        const file = files.find((f) => f.path === part);
+        if (file) return { output: toolText(file) };
+      }
       if (part === 'html' || part === 'css' || part === 'js')
         return { output: toolText({ title: base.title, [part]: base[part] }) };
       return { output: toolText({ title: base.title, html: base.html, css: base.css, js: base.js }) };
@@ -103,7 +113,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
   const checkApp = defineTool({
     name: 'checkApp',
     description: 'Check the complete new app. Returns candidateId on success, diagnostics otherwise.',
-    parameters: obj({ title: str(), summary: str(), html: str(), css: str(), js: str() }),
+    parameters: obj({ title: str(), summary: str(), files: arr(obj({ path: str(), content: str() })) }),
     replay: 'safe',
     execute: async (a, api) => {
       const r = pageWork(api.conversationId);
@@ -113,7 +123,14 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
           output: toolText({ error: 'run finished' }),
           control: { terminate: true },
         };
-      const issues = diagnose(a);
+      let artifact;
+      let issues: string[];
+      try {
+        artifact = await compileProject(a.title, a.summary, a.files, db.base(r)?.source.edits ?? []);
+        issues = diagnose(artifact);
+      } catch (e) {
+        issues = [String(e instanceof Error ? e.message : e).slice(0, 450)];
+      }
       if (issues.length) {
         const rejected = db.rejected(r, api.callId, issues);
         return {
@@ -128,7 +145,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
           output: toolText({ error: 'repair exhausted' }),
           control: { terminate: true },
         };
-      return { output: toolText({ ok: true, candidateId: db.stage(r, a) }) };
+      return { output: toolText({ ok: true, candidateId: db.stage(r, artifact!) }) };
     },
   });
   const commitApp = defineTool({
@@ -248,6 +265,7 @@ export async function createWorker(db: Store) {
   const running = new Map<string, Promise<void>>();
   let closing = false;
   async function execute(r: Work) {
+    db.startRun(r.id);
     const isolated = r.scope === 'project',
       bundle = await (isolated ? openRuntime(r.projectId) : (legacy ??= openRuntime()));
     const { harness, core, addons } = bundle;
@@ -259,7 +277,7 @@ export async function createWorker(db: Store) {
       const profile = db.policy(r);
       const settings = {
         model: { provider: 'openai', modelId: r.model },
-        instructions: agentInstructions(profile.installed),
+        instructions: agentInstructions(profile.installed, profile.skills),
         extensions: [
           core,
           ...Object.entries(addons)
@@ -272,10 +290,7 @@ export async function createWorker(db: Store) {
       const conversation =
         r.conversationId === null
           ? await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: settings }, ctx)
-          : await harness.conversation(
-              r.conversationId as Parameters<typeof harness.conversation>[0],
-              ctx,
-            );
+          : await harness.conversation(r.conversationId as Parameters<typeof harness.conversation>[0], ctx);
       if (!conversation) throw new Error('Conversation unavailable');
       if (r.conversationId === null) db.conversation(r.projectId, conversation.id, isolated);
       if (r.submissionId === null) await conversation.configure(settings, ctx);
@@ -325,9 +340,7 @@ export async function createWorker(db: Store) {
           if (!closing)
             db.drain(
               r.id,
-              e instanceof PublicError
-                ? e.message
-                : readableFailure(e instanceof Error ? e.message : ''),
+              e instanceof PublicError ? e.message : readableFailure(e instanceof Error ? e.message : ''),
             );
         })
         .finally(() => {

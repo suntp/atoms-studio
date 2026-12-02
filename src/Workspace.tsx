@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   CircleAlert,
   Code2,
-  Copy,
   Eye,
   Wrench,
   ScanEye,
@@ -21,6 +20,8 @@ import {
 import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, errorText, shortDate } from './api.ts';
+import { SourceExplorer } from './SourceExplorer.tsx';
+import { RunTiming } from './RunTiming.tsx';
 import { Answer, Sources } from './Answer.tsx';
 import { ProjectTools } from './ProjectTools.tsx';
 import type { OutputMode, Preferences, Upload, UiAudit } from '../shared/workbench.ts';
@@ -60,13 +61,11 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     [pinned, setPinned] = useState<string | null>(null),
     [version, setVersion] = useState<VersionDetail | null>(null);
   const [tab, setTab] = useState<'preview' | 'code'>('preview'),
-    [source, setSource] = useState<'html' | 'css' | 'js'>('html'),
     [mobile, setMobile] = useState<'chat' | 'preview'>('chat');
   const [phone, setPhone] = useState(false),
     [epoch, setEpoch] = useState(0),
     [save, setSave] = useState(''),
-    [frameError, setFrameError] = useState(''),
-    [copied, setCopied] = useState(false);
+    [frameError, setFrameError] = useState('');
   const [expanded, setExpanded] = useState(false),
     preview = useRef<PreviewControl>(null),
     scroll = useRef<HTMLDivElement>(null),
@@ -204,7 +203,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
   }, [detail?.nextScheduledAt, detail?.activeId, detail, refresh]);
   const selected = pinned ?? detail?.project.currentId ?? null;
   const reportSources = selected
-    ? detail?.runs.find((r) => r.versionId === selected && r.kind === 'report')?.sources
+    ? detail?.runs.find((r) => r.versionId === selected && r.sources.length > 0)?.sources
     : null;
   useEffect(() => {
     let keep = true;
@@ -213,7 +212,6 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     setVersion(null);
     setFrameError('');
     setSave('');
-    setCopied(false);
     if (selected)
       api<VersionDetail>('/versions/' + selected)
         .then((v) => {
@@ -232,7 +230,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     sessionStorage.setItem('draft:' + id, v);
   };
   async function submit(suggested?: string) {
-    if ((!suggested && !draft.trim() && !files.length) || posting || detail?.activeId || !detail) return;
+    if ((!suggested && !draft.trim() && !files.length) || posting || !detail) return;
     followOutput.current = true;
     setPosting(true);
     setError('');
@@ -249,6 +247,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
         baseVersionId,
         clientRequestId: request.current.id,
         outputMode,
+        enqueue: !!detail.activeId,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         uploads: files,
       });
@@ -275,16 +274,6 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       setMobile('preview');
     } catch (e) {
       setError(errorText(e));
-    }
-  }
-  async function copy() {
-    if (!version) return;
-    try {
-      await navigator.clipboard.writeText(version.artifact[source]);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      setError('无法访问剪贴板，可选中源码复制。');
     }
   }
   const busy = posting || !!detail?.activeId,
@@ -353,7 +342,8 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
               </div>
               <div className="assistant-name">
                 <img src="/mark.svg" alt="" />
-                Atoms <small>{MODEL_NAMES[run.model]}</small>
+                {run.manual ? '网页编辑' : 'Atoms'}{' '}
+                <small>{run.manual ? '手动保存' : MODEL_NAMES[run.model]}</small>
               </div>
               <div className={'run-result ' + (run.status === 'failed' ? 'is-error' : '')} role="status">
                 {run.status === 'failed' ? (
@@ -375,6 +365,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                     : stages[run.status]}
                 </b>
               </div>
+              <RunTiming run={run} />
               <details
                 key={run.id + (terminal(run.status) ? '-done' : '-live')}
                 open={!terminal(run.status)}
@@ -411,7 +402,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
               {run.question && (
                 <div className="clarify-options">
                   {run.question.options.map((x) => (
-                    <button key={x} disabled={busy} onClick={() => void submit(x)}>
+                    <button key={x} disabled={posting || isHistory} onClick={() => void submit(x)}>
                       {x}
                     </button>
                   ))}
@@ -460,7 +451,8 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
               setChoice(c);
             }}
             catalog={catalog}
-            disabled={busy || !detail || isHistory}
+            disabled={posting || !detail || isHistory}
+            queue={!!detail?.activeId}
             compact
             files={files}
             setFiles={setFiles}
@@ -520,11 +512,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             >
               <RefreshCw size={15} />
             </button>
-            <button
-              className="history-toggle"
-              onClick={() => setHistory(!history)}
-              aria-expanded={history}
-            >
+            <button className="history-toggle" onClick={() => setHistory(!history)} aria-expanded={history}>
               <History size={15} />
               <span>历史</span>
             </button>
@@ -613,6 +601,12 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
               key={version.version.id + ':' + epoch}
               data={version}
               historical={isHistory}
+              busy={busy}
+              onSaved={async () => {
+                setPinned(null);
+                await refresh();
+                refreshList();
+              }}
               onStatus={setSave}
               onError={setFrameError}
               inspection={prefs.installed.includes('inspection')}
@@ -636,28 +630,11 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
           )}
         </div>
         {tab === 'code' && (
-          <div className="code-panel">
-            <div className="code-tabs">
-              {(['html', 'css', 'js'] as const).map((k) => (
-                <button
-                  className={source === k ? 'selected' : ''}
-                  key={k}
-                  onClick={() => {
-                    setSource(k);
-                    setCopied(false);
-                  }}
-                >
-                  {k.toUpperCase()}
-                </button>
-              ))}
-              <button className="copy-code" disabled={!version} onClick={() => void copy()}>
-                {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? '已复制' : '复制'}
-              </button>
-            </div>
-            <pre tabIndex={0}>
-              <code>{version?.artifact[source] ?? '版本保存后可查看源码。'}</code>
-            </pre>
-          </div>
+          <SourceExplorer
+            key={version?.version.id}
+            files={version?.artifact.source?.files ?? []}
+            title={version?.artifact.title ?? 'project'}
+          />
         )}
       </div>
     </section>

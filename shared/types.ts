@@ -1,7 +1,21 @@
 import type { ContextMeter, LinkSource, Question } from './workbench.ts';
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type StateSnapshot = { value: Json; rev: number };
-export type Artifact = { title: string; summary: string; html: string; css: string; js: string };
+export type SourceFile = { path: string; content: string };
+export type VisualEdit = {
+  selector: string;
+  styles?: Record<string, string>;
+  texts?: Record<string, string>;
+};
+export type ProjectSource = { files: SourceFile[]; edits: VisualEdit[] };
+export type Artifact = {
+  title: string;
+  summary: string;
+  html: string;
+  css: string;
+  js: string;
+  source?: ProjectSource;
+};
 export type ModelId = 'gpt-6.2-sol' | 'gpt-6.2-astra';
 export type ModelChoice = 'default' | ModelId;
 export const MODEL_NAMES: Record<ModelId, string> = {
@@ -25,6 +39,10 @@ export type Run = {
   trace: Trace[];
   createdAt: number;
   finishedAt: number | null;
+  startedAt: number | null;
+  firstResponseAt: number | null;
+  waiting: number;
+  manual: number;
   versionId: string | null;
   kind: 'app' | 'chat' | 'clarify' | 'report';
   reportBody: string | null;

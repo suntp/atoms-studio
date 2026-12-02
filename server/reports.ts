@@ -1,3 +1,4 @@
+import { packSource } from './source-project.ts';
 import { arr, obj, str, type Static } from '@earendil-works/pi-schema';
 import type { Artifact } from '../shared/types.ts';
 import type { LinkSource } from '../shared/workbench.ts';
@@ -32,7 +33,7 @@ export function checkReport(r: AnalysisReport, refs: Reference[]): string[] {
     r.findings.length > 8 ||
     new Set(r.findings.map((f) => f.title.trim())).size !== r.findings.length ||
     new Set(r.findings.map((f) => f.finding.trim())).size !== r.findings.length ||
-    r.findings.some(f => f.finding.trim() === f.interpretation.trim()) ||
+    r.findings.some((f) => f.finding.trim() === f.interpretation.trim()) ||
     r.findings.some((f) => !f.title.trim() || !f.finding.trim() || !f.interpretation.trim())
   )
     issues.push(
@@ -202,12 +203,41 @@ export function renderReport(
         : '<p>本次没有可核验的外部来源或附件，结论基于输入材料与分析假设。</p>',
     ) +
     '</article></div></main>';
+  const references = Object.fromEntries(bibliography.map((ref) => [ref.id, ref.title]));
+  const navigation = `function installNavigation(references) {
+  for (const link of document.querySelectorAll('a[href^="#"]')) {
+    const target = link.getAttribute('href').slice(1);
+    if (target.startsWith('ref-') && references[target.slice(4)]) link.title = references[target.slice(4)];
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      document.getElementById(target)?.scrollIntoView({ block: 'start' });
+    });
+  }
+}`;
+  const files = [
+    {
+      path: 'src/page.html',
+      content: article.replace(
+        />(?=<(?:article|div|section|nav|h[1-3]|ol|ul|li|p|blockquote|footer)\b)/g,
+        '>\n',
+      ),
+    },
+    { path: 'src/styles.css', content: reportStyle },
+    { path: 'src/components/navigation.js', content: 'export ' + navigation + '\n' },
+    { path: 'src/data/references.json', content: JSON.stringify(references, null, 2) + '\n' },
+    {
+      path: 'src/main.ts',
+      content:
+        "import { installNavigation } from './components/navigation.js';\nimport references from './data/references.json';\n\ninstallNavigation(references);\n",
+    },
+  ];
   const artifact: Artifact = {
     title: r.title,
     summary: r.conclusion.slice(0, 550),
-    html: article,
+    html: files[0].content,
     css: reportStyle,
-    js: "document.querySelectorAll('a[href^=\"#\"]').forEach(link => link.addEventListener('click', event => { event.preventDefault(); document.getElementById(link.getAttribute('href').slice(1))?.scrollIntoView({block:'start'}); }));",
+    js: navigation + '\ninstallNavigation(' + JSON.stringify(references) + ');',
+    source: packSource(files),
   };
   return { markdown, artifact };
 }

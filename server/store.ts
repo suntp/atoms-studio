@@ -19,6 +19,8 @@ import type {
 } from '../shared/workbench.ts';
 import { defaultPreferences } from '../shared/workbench.ts';
 import { config, prices, PublicError } from './config.ts';
+import { sourceOf, withVisualEdits } from './source-project.ts';
+import { validEdits } from '../shared/visual.ts';
 import { artifactHash, stateJson } from './validation.ts';
 import type {
   Artifact,
@@ -39,10 +41,10 @@ const projectCols =
 const runCols = `r.id,r.project_id AS projectId,r.client_request_id AS requestId,r.base_version_id AS baseId,
  r.user_prompt AS prompt,r.resolved_model AS model,r.status,r.assistant_summary AS summary,r.error_message AS error,
  r.trace_json AS trace,r.created_at AS createdAt,r.finished_at AS finishedAt,v.id AS versionId,
- r.kind,r.report_body AS reportBody,r.live_text AS liveText,r.reasoning_summary AS reasoningSummary,r.sources_json AS sources,r.question_json AS question,r.revision,
+ r.started_at AS startedAt,r.first_response_at AS firstResponseAt,r.waiting,r.manual,r.kind,r.report_body AS reportBody,r.live_text AS liveText,r.reasoning_summary AS reasoningSummary,r.sources_json AS sources,r.question_json AS question,r.revision,
  (SELECT json_group_array(json_extract(value,'$.name')) FROM json_each(r.uploads_json)) AS attachments`;
-const versionCols = `v.id,v.version_no AS number,v.title,COALESCE((SELECT actual_model FROM run_attempts
- WHERE run_id=r.id AND actual_model IS NOT NULL ORDER BY attempt_no DESC LIMIT 1),r.resolved_model) AS model,
+const versionCols = `v.id,v.version_no AS number,v.title,CASE WHEN r.manual THEN '手动编辑' ELSE COALESCE((SELECT actual_model FROM run_attempts
+ WHERE run_id=r.id AND actual_model IS NOT NULL ORDER BY attempt_no DESC LIMIT 1),r.resolved_model) END AS model,
  r.assistant_summary AS summary,v.created_at AS createdAt`;
 const now = Date.now;
 const webCallMicros = 10_000;
@@ -86,6 +88,7 @@ type Input = {
   choice: ModelChoice;
   model: ModelId;
   prompt: string;
+  enqueue?: boolean;
   uploads?: Upload[];
   outputMode?: unknown;
   timeZone?: unknown;
@@ -122,6 +125,12 @@ export class Store {
       this.transaction(() => {
         this.db.exec(readFileSync(new URL('./migrate-v3.sql', import.meta.url), 'utf8'));
         this.db.exec('PRAGMA user_version=3');
+      });
+    }
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 3) {
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v4.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=4');
       });
     }
   }
@@ -219,7 +228,8 @@ export class Store {
       id,
     );
     const activeId =
-      this.one<{ id: string }>('SELECT id FROM runs WHERE project_id=? AND drained=0', id)?.id ?? null;
+      this.one<{ id: string }>('SELECT id FROM runs WHERE project_id=? AND drained=0 AND waiting=0', id)
+        ?.id ?? null;
     const prefs = this.workspace.preferences(visitor);
     const model = project.modelChoice === 'default' ? prefs.defaultModel : project.modelChoice;
     return {
@@ -246,21 +256,81 @@ export class Store {
   }
   version(visitor: string, id: string): VersionDetail {
     const v = this.one<
-      Version & { html: string; css: string; js: string; state_json: string; rev: number }
+      Version & {
+        html: string;
+        css: string;
+        js: string;
+        source_json: string | null;
+        state_json: string;
+        rev: number;
+      }
     >(
-      `SELECT ${versionCols},v.html,v.css,v.js,s.state_json,s.rev
+      `SELECT ${versionCols},v.html,v.css,v.js,v.source_json,s.state_json,s.rev
       FROM versions v JOIN projects p ON p.id=v.project_id JOIN runs r ON r.id=v.run_id JOIN preview_state s ON s.version_id=v.id
       WHERE v.id=? AND p.visitor_id=?`,
       id,
       visitor,
     );
     if (!v) throw new PublicError(404, '找不到此版本。');
-    const { html, css, js, state_json, rev, ...version } = v;
+    const { html, css, js, source_json, state_json, rev, ...version } = v;
+    const a = { title: v.title, summary: v.summary, html, css, js };
     return {
       version,
-      artifact: { title: v.title, summary: v.summary, html, css, js },
+      artifact: { ...a, source: source_json ? JSON.parse(source_json) : sourceOf(a) },
       state: { value: JSON.parse(state_json), rev },
     };
+  }
+  editPreview(owner: string, versionId: string, key: string, edits: unknown) {
+    if (!validEdits(edits)) throw new PublicError(400, '无效的预览修改。');
+    return this.transaction(() => {
+      const old = this.version(owner, versionId);
+      const p = this.one<{ id: string; currentId: string; model: ModelId }>(
+        'SELECT p.id,p.current_version_id AS currentId,r.resolved_model AS model FROM versions v JOIN projects p ON p.id=v.project_id JOIN runs r ON r.id=v.run_id WHERE v.id=?',
+        versionId,
+      )!;
+      const artifact = {
+        ...old.artifact,
+        summary: '手动调整预览样式或文字',
+        source: withVisualEdits(sourceOf(old.artifact), edits),
+      };
+      const token = 'visual:' + key,
+        hash = artifactHash(artifact);
+      const previous = this.one<{ id: string; hash: string }>(
+        'SELECT v.id,v.source_hash AS hash FROM runs r JOIN versions v ON v.run_id=r.id WHERE r.project_id=? AND r.client_request_id=?',
+        p.id,
+        token,
+      );
+      if (previous) {
+        if (previous.hash !== hash) throw new PublicError(409, '编辑请求已经更改。');
+        return previous.id;
+      }
+      if (p.currentId !== versionId) throw new PublicError(409, '已有新版本，请在当前版本重新编辑。');
+      if (this.one('SELECT 1 FROM runs WHERE project_id=? AND drained=0', p.id))
+        throw new PublicError(409, '请等当前会话队列结束后保存编辑。');
+      const id = randomUUID(),
+        at = now();
+      this.exec(
+        "INSERT INTO runs(id,project_id,client_request_id,base_version_id,submitted_base,user_prompt,requested_choice,resolved_model,status,created_at,started_at,manual) VALUES(?,?,?,?,?,?,'default',?,'validating',?,?,1)",
+        id,
+        p.id,
+        token,
+        versionId,
+        versionId,
+        '手动编辑网页',
+        p.model,
+        at,
+        at,
+      );
+      const work = this.pending().find((r) => r.id === id)!;
+      const version = this.commit(work, this.stage(work, artifact));
+      this.exec(
+        'UPDATE runs SET sources_json=(SELECT orig.sources_json FROM versions v JOIN runs orig ON orig.id=v.run_id WHERE v.id=?) WHERE id=?',
+        versionId,
+        id,
+      );
+      this.drain(id);
+      return version;
+    });
   }
   saveState(visitor: string, id: string, value: Json, expectedRev: number): StateSnapshot {
     const encoded = stateJson(value);
@@ -289,6 +359,7 @@ export class Store {
   admit(visitor: string, projectId: string, input: Input) {
     return this.transaction(() => {
       const p = this.project(visitor, projectId);
+      if (input.requestId.startsWith('visual:')) throw new PublicError(400, '无效的消息标识。');
       const uploads = uploadsOf(input.uploads),
         encoded = JSON.stringify(uploads);
       const old = this.one<{
@@ -299,7 +370,7 @@ export class Store {
         uploads: string;
         deliveryMode: string | null;
       }>(
-        "SELECT id,user_prompt AS prompt,base_version_id AS base,requested_choice AS choice,uploads_json AS uploads,json_extract(delivery_json,'$.mode') AS deliveryMode FROM runs WHERE project_id=? AND client_request_id=?",
+        "SELECT id,user_prompt AS prompt,submitted_base AS base,requested_choice AS choice,uploads_json AS uploads,json_extract(delivery_json,'$.mode') AS deliveryMode FROM runs WHERE project_id=? AND client_request_id=?",
         projectId,
         input.requestId,
       );
@@ -314,14 +385,15 @@ export class Store {
           throw new PublicError(409, '这次请求的内容已改变，请重新提交。');
         return old.id;
       }
-      if (p.currentId !== input.baseId) throw new PublicError(409, '项目已有更新，请先刷新。');
-      if (this.one('SELECT id FROM runs WHERE project_id=? AND drained=0', projectId))
-        throw new PublicError(409, '项目正在生成，请稍候。');
+      const occupied = !!this.one('SELECT 1 FROM runs WHERE project_id=? AND drained=0', projectId);
+      if (p.currentId !== input.baseId && !input.enqueue)
+        throw new PublicError(409, '项目已有更新，请先刷新。');
+      if (occupied && !input.enqueue) throw new PublicError(409, '项目正在生成，请稍候。');
       if (this.count('SELECT COUNT(*) n FROM runs WHERE drained=0') >= 10)
         throw new PublicError(429, '工作台排队中，请稍后重试。');
       if (
         this.count(
-          'SELECT COUNT(*) n FROM runs r JOIN projects p ON p.id=r.project_id WHERE p.visitor_id=? AND r.created_at>=?',
+          'SELECT COUNT(*) n FROM runs r JOIN projects p ON p.id=r.project_id WHERE p.visitor_id=? AND r.manual=0 AND r.created_at>=?',
           visitor,
           dayStart(),
         ) >= 16
@@ -330,7 +402,11 @@ export class Store {
       const id = randomUUID(),
         at = now();
       const prefs = this.workspace.preferences(visitor),
-        profile: Profile = { ...prefs.models[input.model], installed: prefs.installed };
+        profile: Profile = {
+          ...prefs.models[input.model],
+          installed: prefs.installed,
+          skills: prefs.skills,
+        };
       if (uploads.length && !profile.installed.includes('documents'))
         throw new PublicError(409, '请先启用附件解析插件。');
       if (
@@ -343,22 +419,26 @@ export class Store {
           16_000_000
       )
         throw new PublicError(413, '会话附件空间已满。');
-      for (const file of uploads) if (file.text) this.workspace.write(projectId, file.name, file.text);
+      if (!occupied)
+        for (const file of uploads) if (file.text) this.workspace.write(projectId, file.name, file.text);
       this.exec(
-        `INSERT INTO runs(id,project_id,client_request_id,base_version_id,user_prompt,requested_choice,resolved_model,status,created_at,trace_json)
-        VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+        `INSERT INTO runs(id,project_id,client_request_id,base_version_id,user_prompt,requested_choice,resolved_model,status,created_at,trace_json,waiting,submitted_base)
+        VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?)`,
         id,
         projectId,
         input.requestId,
-        input.baseId,
+        p.currentId,
         input.prompt,
         input.choice,
         input.model,
         at,
-        JSON.stringify([{ key: 'queue', label: '任务已接收', at }]),
+        JSON.stringify([{ key: 'queue', label: occupied ? '已加入会话队列' : '任务已接收', at }]),
+        Number(occupied),
+        input.baseId,
       );
       this.exec(
-        "UPDATE runs SET kind='chat',runtime_scope='project',profile_json=?,uploads_json=?,delivery_json=? WHERE id=?",
+        "UPDATE runs SET kind='chat',runtime_scope='project',uploads_ready=?,profile_json=?,uploads_json=?,delivery_json=? WHERE id=?",
+        Number(!occupied),
         JSON.stringify(profile),
         encoded,
         JSON.stringify(newDelivery(input.outputMode ?? 'auto', input.timeZone ?? 'UTC', at)),
@@ -370,12 +450,12 @@ export class Store {
   }
   pending() {
     return this.rows<Work>(
-      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE drained=0 ORDER BY r.created_at,r.rowid`,
+      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE drained=0 AND r.waiting=0 ORDER BY r.created_at,r.rowid`,
     );
   }
   bound(conversationId: number, scope?: string): Work {
     const r = this.one<Work>(
-      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.drained=0 AND ${scope ? "r.runtime_scope='project' AND p.id=? AND EXISTS(SELECT 1 FROM isolated_runtimes WHERE project_id=p.id AND conversation_id=?)" : "r.runtime_scope='legacy' AND p.agent_conversation_id=?"}`,
+      `SELECT ${workCols} FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.drained=0 AND r.waiting=0 AND ${scope ? "r.runtime_scope='project' AND p.id=? AND EXISTS(SELECT 1 FROM isolated_runtimes WHERE project_id=p.id AND conversation_id=?)" : "r.runtime_scope='legacy' AND p.agent_conversation_id=?"}`,
       ...(scope ? [scope, conversationId] : [conversationId]),
     );
     if (!r) throw new Error('No active project run');
@@ -391,6 +471,19 @@ export class Store {
       id,
       projectId,
     );
+  }
+  startRun(id: string) {
+    this.transaction(() => {
+      const row = this.one<{ project: string; started: number | null; ready: number }>(
+        'SELECT project_id AS project,started_at AS started,uploads_ready AS ready FROM runs WHERE id=? AND waiting=0',
+        id,
+      );
+      if (!row || row.started !== null) return;
+      if (!row.ready)
+        for (const file of this.uploads(id))
+          if (file.text) this.workspace.write(row.project, file.name, file.text);
+      this.exec('UPDATE runs SET started_at=?,uploads_ready=1 WHERE id=?', now(), id);
+    });
   }
   submission(id: string, sub: number) {
     this.exec('UPDATE runs SET agent_submission_id=? WHERE id=?', sub, id);
@@ -418,9 +511,10 @@ export class Store {
       html: string;
       css: string;
       js: string;
+      source_json: string | null;
       requirements_json: string;
     }>(
-      'SELECT title,html,css,js,requirements_json FROM versions WHERE id=? AND project_id=?',
+      'SELECT title,html,css,js,source_json,requirements_json FROM versions WHERE id=? AND project_id=?',
       r.baseId,
       r.projectId,
     );
@@ -430,6 +524,9 @@ export class Store {
       html: base.html,
       css: base.css,
       js: base.js,
+      source: base.source_json
+        ? (JSON.parse(base.source_json) as import('../shared/types.ts').ProjectSource)
+        : sourceOf({ ...base, summary: '' }),
       requirements: JSON.parse(base.requirements_json) as string[],
     };
   }
@@ -631,7 +728,7 @@ export class Store {
       );
       const requirements = [...(this.base(r)?.requirements ?? []), r.prompt].slice(-8);
       this.exec(
-        `INSERT INTO versions(id,project_id,run_id,version_no,parent_version_id,source_hash,title,html,css,js,requirements_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO versions(id,project_id,run_id,version_no,parent_version_id,source_hash,title,html,css,js,requirements_json,created_at,source_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         id,
         r.projectId,
         r.id,
@@ -644,6 +741,7 @@ export class Store {
         a.js,
         JSON.stringify(requirements),
         at,
+        JSON.stringify(sourceOf(a)),
       );
       const initial = r.baseId
         ? this.one<{ state_json: string }>(
@@ -691,7 +789,20 @@ export class Store {
           id,
         );
       }
-      this.exec('UPDATE runs SET drained=1 WHERE id=?', id);
+      const finished = this.exec('UPDATE runs SET drained=1 WHERE id=? AND drained=0 AND waiting=0', id);
+      if (finished.changes) {
+        const next = this.one<{ id: string; project: string }>(
+          'SELECT id,project_id AS project FROM runs WHERE project_id=(SELECT project_id FROM runs WHERE id=?) AND drained=0 AND waiting=1 ORDER BY created_at,rowid LIMIT 1',
+          id,
+        );
+        if (next) {
+          this.exec(
+            'UPDATE runs SET waiting=0,base_version_id=(SELECT current_version_id FROM projects WHERE id=?),revision=revision+1 WHERE id=?',
+            next.project,
+            next.id,
+          );
+        }
+      }
       this.exec('DELETE FROM run_candidates WHERE run_id=?', id);
       this.events.emit(id);
     });
@@ -713,13 +824,13 @@ export class Store {
   }
   documentNames(project: string) {
     return this.rows<{ name: string }>(
-      "SELECT DISTINCT json_extract(f.value,'$.name') AS name FROM runs r,json_each(r.uploads_json) f WHERE project_id=? LIMIT 100",
+      "SELECT DISTINCT json_extract(f.value,'$.name') AS name FROM runs r,json_each(r.uploads_json) f WHERE project_id=? AND r.waiting=0 LIMIT 100",
       project,
     ).map((x) => x.name);
   }
   document(project: string, name: string): Upload {
     const row = this.one<{ file: string }>(
-      "SELECT f.value AS file FROM runs r,json_each(r.uploads_json) f WHERE project_id=? AND json_extract(f.value,'$.name')=? ORDER BY r.created_at DESC LIMIT 1",
+      "SELECT f.value AS file FROM runs r,json_each(r.uploads_json) f WHERE project_id=? AND r.waiting=0 AND json_extract(f.value,'$.name')=? ORDER BY r.created_at DESC LIMIT 1",
       project,
       name,
     );
@@ -816,7 +927,7 @@ export class Store {
         }>(
           `SELECT r.id,a.usage_json AS usage,a.input_estimate AS estimate,r.drained,a.purpose,r.profile_json AS profile,r.resolved_model AS model
        FROM runs r LEFT JOIN run_attempts a ON a.run_id=r.id AND a.attempt_no=(SELECT MAX(x.attempt_no) FROM run_attempts x WHERE x.run_id=r.id)
-       WHERE r.project_id=? ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`,
+       WHERE r.project_id=? AND r.waiting=0 ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`,
           project,
         )
       : undefined;
@@ -837,7 +948,7 @@ export class Store {
     if (latest && !latest.drained && project) {
       const frozen: Profile = latest.profile
         ? JSON.parse(latest.profile)
-        : { ...prefs.models[latest.model], installed: prefs.installed };
+        : { ...prefs.models[latest.model], installed: prefs.installed, skills: prefs.skills };
       if (latest.estimate === null) {
         const prompt = this.one<{ prompt: string }>(
           'SELECT user_prompt AS prompt FROM runs WHERE id=?',
@@ -845,7 +956,7 @@ export class Store {
         )!.prompt;
         const files = this.uploads(latest.id),
           plan = {
-            setup: routingSetups(frozen.installed),
+            setup: routingSetups(frozen.installed, frozen.skills),
             ...this.nextProjectContext(project, frozen.context),
           };
         const used = projectContext(plan, latest.model, frozen.context, {
@@ -866,7 +977,7 @@ export class Store {
       };
     }
     const next = {
-      setup: routingSetups(prefs.installed),
+      setup: routingSetups(prefs.installed, prefs.skills),
       ...(project
         ? this.nextProjectContext(project, Math.max(...Object.values(prefs.models).map((m) => m.context)))
         : { project: 0, emptyBodyTokens, recentTurns: [] }),
@@ -875,10 +986,12 @@ export class Store {
   }
   live(id: string, answer: string, summary: string, sources: LinkSource[]) {
     const result = this.exec(
-      "UPDATE runs SET live_text=?,reasoning_summary=?,sources_json=?,revision=revision+1 WHERE id=? AND status NOT IN ('failed','succeeded')",
+      "UPDATE runs SET live_text=?,reasoning_summary=?,sources_json=?,first_response_at=CASE WHEN ? THEN COALESCE(first_response_at,?) ELSE first_response_at END,revision=revision+1 WHERE id=? AND status NOT IN ('failed','succeeded')",
       answer.slice(-64000),
       summary.slice(-18000),
       JSON.stringify(sources.slice(0, 24)),
+      Number(!!(answer || summary)),
+      now(),
       id,
     );
     if (result.changes) this.events.emit(id);

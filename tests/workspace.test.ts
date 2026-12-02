@@ -69,7 +69,8 @@ test('a due occurrence is admitted once, survives a busy project and meters cach
   });
   const blocker = db.admit(owner, p.id, request);
   clock.tick(start);
-  assert.equal(db.workspace.schedules(owner)[0].nextAt, start);
+  assert.equal(db.workspace.schedules(owner)[0].nextAt, null);
+  assert.equal(db.detail(owner, p.id).runs.at(-1)?.waiting, 1);
   db.drain(blocker);
   clock.tick(start);
   clock.tick(start + 1);
@@ -135,7 +136,9 @@ test('only an empty first provider failure before a search can authorize a retry
   const owner = db.visitor(undefined).id;
   const usage = { input: 15, output: 4, cacheRead: 0, cacheWrite: 0 };
   for (const [visible, searches, eligible] of [
-    ['', 0, true], ['部分回复', 0, false], ['', 1, false],
+    ['', 0, true],
+    ['部分回复', 0, false],
+    ['', 1, false],
   ] as const) {
     const project = db.createProject(owner, '测试响应');
     const id = db.admit(owner, project.id, request);

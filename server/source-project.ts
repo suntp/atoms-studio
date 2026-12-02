@@ -1,0 +1,195 @@
+import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
+import { validEdits } from '../shared/visual.ts';
+import { build, type Loader } from 'esbuild';
+import type { Artifact, ProjectSource, SourceFile, VisualEdit } from '../shared/types.ts';
+
+const visualLayer = readFileSync(new URL('../shared/visual-layer.js', import.meta.url), 'utf8');
+const pathPattern = /^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:html|css|js|ts|json)$/;
+const entries = ['src/page.html', 'src/styles.css', 'src/main.ts'];
+const generated = new Set([
+  'src/atoms/boot.js',
+  'src/atoms/visual.js',
+  'src/atoms/visual-edits.json',
+  'src/atoms/storage.js',
+]);
+const storage = `const key = 'atoms:' + location.pathname;
+const load = async () => JSON.parse(localStorage.getItem(key) || '{"value":{},"rev":0}');
+let tail = Promise.resolve();
+function serial(fn) {
+  const task = tail.then(fn);
+  tail = task.catch(() => {});
+  return task;
+}
+async function write(value, rev) {
+  const result = { value, rev: rev + 1 };
+  localStorage.setItem(key, JSON.stringify(result));
+  return result;
+}
+window.atoms = { state: {
+  load,
+  save: (value, expected) => serial(async () => {
+    const current = await load();
+    if (current.rev !== expected) throw Error('数据已更新');
+    return write(value, current.rev);
+  }),
+  update: fn => serial(async () => {
+    const current = await load();
+    return write(fn(current.value), current.rev);
+  })
+} };
+`;
+export function applicationFiles(source: ProjectSource) {
+  return source.files.filter((f) => pathPattern.test(f.path) && !generated.has(f.path));
+}
+export function packSource(files: SourceFile[], edits: VisualEdit[] = [], classic = false): ProjectSource {
+  const boot =
+    [
+      "import './storage.js';",
+      "import page from '../page.html?raw';",
+      "import '../styles.css';",
+      "import installVisualLayer from './visual.js';",
+      "import edits from './visual-edits.json';",
+      "const root = document.getElementById('app');",
+      'root.innerHTML = page;',
+      'installVisualLayer(root, edits);',
+      classic
+        ? "import program from '../main.ts?raw';\nconst script = document.createElement('script');\nscript.textContent = program;\ndocument.body.append(script);"
+        : "void import('../main.ts');",
+    ].join('\n') + '\n';
+  const wrappers: SourceFile[] = [
+    {
+      path: 'index.html',
+      content:
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>Atoms App</title>\n  <style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif}button,input,select,textarea{font:inherit}</style>\n</head>\n<body>\n  <div id="app"></div>\n  <script type="module" src="./src/atoms/boot.js"></script>\n</body>\n</html>\n',
+    },
+    {
+      path: 'package.json',
+      content:
+        JSON.stringify(
+          {
+            name: 'atoms-generated-app',
+            private: true,
+            type: 'module',
+            scripts: { dev: 'vite', build: 'vite build', preview: 'vite preview' },
+            devDependencies: { vite: '7.3.8' },
+          },
+          null,
+          2,
+        ) + '\n',
+    },
+    { path: 'src/atoms/boot.js', content: boot },
+    { path: 'src/atoms/storage.js', content: storage },
+    { path: 'src/atoms/visual.js', content: 'export default ' + visualLayer },
+    { path: 'src/atoms/visual-edits.json', content: JSON.stringify(edits, null, 2) + '\n' },
+  ];
+  return { files: [...wrappers, ...files], edits };
+}
+export function sourceOf(a: Artifact): ProjectSource {
+  return (
+    a.source ??
+    packSource(
+      entries.map((path, i) => ({ path, content: [a.html, a.css, a.js][i] })),
+      [],
+      true,
+    )
+  );
+}
+export function withVisualEdits(source: ProjectSource, edits: VisualEdit[]): ProjectSource {
+  return {
+    files: source.files.map((f) =>
+      f.path === 'src/atoms/visual-edits.json'
+        ? { ...f, content: JSON.stringify(edits, null, 2) + '\n' }
+        : f,
+    ),
+    edits,
+  };
+}
+export async function compileProject(
+  title: string,
+  summary: string,
+  files: SourceFile[],
+  edits: VisualEdit[] = [],
+): Promise<Artifact> {
+  if (!Array.isArray(files) || files.length > 48 || Buffer.byteLength(JSON.stringify(files)) > 105000)
+    throw Error('项目最多 48 个源文件、105 KB。');
+  const overrides = files.filter((f) => f?.path === 'src/atoms/visual-edits.json');
+  if (overrides.length) {
+    if (overrides.length !== 1) throw Error('重复的预览编辑文件。');
+    const next = JSON.parse(overrides[0].content);
+    if (!validEdits(next)) throw Error('预览编辑文件无效。');
+    edits = next;
+    files = files.filter((f) => f.path !== 'src/atoms/visual-edits.json');
+  }
+  const contents = new Map<string, string>();
+  for (const file of files) {
+    if (
+      !file ||
+      typeof file.path !== 'string' ||
+      file.path.length > 150 ||
+      !pathPattern.test(file.path) ||
+      file.path.startsWith('src/atoms/') ||
+      contents.has(file.path) ||
+      typeof file.content !== 'string'
+    )
+      throw Error('源文件路径无效、重复或使用了保留目录。');
+    contents.set(file.path, file.content);
+  }
+  if (entries.some((p) => !contents.has(p))) throw Error('需要 ' + entries.join('、'));
+  const result = await build({
+    entryPoints: ['src/main.ts', 'src/styles.css'],
+    bundle: true,
+    write: false,
+    outdir: 'build',
+    platform: 'browser',
+    format: 'iife',
+    target: 'es2022',
+    logLevel: 'silent',
+    legalComments: 'none',
+    charset: 'utf8',
+    plugins: [
+      {
+        name: 'project-files',
+        setup(api) {
+          api.onResolve({ filter: /.*/ }, (args) => {
+            const raw = args.path.endsWith('?raw'),
+              path = raw ? args.path.slice(0, -4) : args.path;
+            if (args.kind !== 'entry-point' && !path.startsWith('./') && !path.startsWith('../'))
+              return { errors: [{ text: '只支持项目内的相对导入 ' + path }] };
+            const resolved =
+              args.kind === 'entry-point'
+                ? posix.normalize(path)
+                : posix.join(posix.dirname(args.importer), path);
+            const candidate = [
+              resolved,
+              ...['.ts', '.js', '.json', '/index.ts', '/index.js'].map((ext) => resolved + ext),
+            ].find((f) => contents.has(f));
+            return candidate
+              ? { path: candidate, namespace: raw ? 'project-raw' : 'project' }
+              : { errors: [{ text: '找不到项目文件 ' + resolved }] };
+          });
+          api.onLoad({ filter: /.*/, namespace: 'project-raw' }, (a) => ({
+            contents: contents.get(a.path),
+            loader: 'text',
+          }));
+          api.onLoad({ filter: /.*/, namespace: 'project' }, (a) => ({
+            contents: contents.get(a.path),
+            loader: (posix.extname(a.path) === '.html' ? 'text' : posix.extname(a.path).slice(1)) as Loader,
+          }));
+        },
+      },
+    ],
+  });
+  return {
+    title,
+    summary,
+    html: contents.get(entries[0])!,
+    css: result.outputFiles
+      .filter((f) => f.path.endsWith('.css'))
+      .sort((a, b) => Number(b.path.endsWith('/styles.css')) - Number(a.path.endsWith('/styles.css')))
+      .map((f) => f.text)
+      .join('\n'),
+    js: result.outputFiles.find((f) => f.path.endsWith('.js'))!.text,
+    source: packSource(files, edits),
+  };
+}

@@ -196,6 +196,12 @@ export function ContextGauge({
                   已启用插件清单（{prediction.setup.pluginCount} 项）{' '}
                   <em>{number(prediction.setup.plugins)}</em>
                 </span>
+                {!!prediction.setup.skillCount && (
+                  <span>
+                    已启用技能（{prediction.setup.skillCount} 项）
+                    <em>{number(prediction.setup.skillTokens ?? 0)}</em>
+                  </span>
+                )}
                 <span>
                   项目及保留对话（{prediction.turns} 轮） <em>{number(prediction.retained)}</em>
                 </span>
@@ -209,7 +215,8 @@ export function ContextGauge({
             )}
             {prediction && (
               <small>
-                首步仅加载交付判断工具。独立 Skills 清单未加载。
+                首步使用交付判断工具。
+                {prediction.setup.skillCount ? '已计入启用技能的正文。' : '当前未启用自选技能。'}
                 {draft.cost.images ? '图片按每张约 ' + number(imageTokenEstimate) + ' tokens 估算。' : ''}
               </small>
             )}

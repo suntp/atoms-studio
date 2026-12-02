@@ -1,29 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  Activity,
-  CalendarClock,
-  Check,
-  Folder,
-  Globe,
-  BookOpenText,
-  Image,
-  MessageCircle,
-  Puzzle,
-  Settings2,
-  Terminal,
-  Workflow,
-} from 'lucide-react';
+import { Marketplace } from './Marketplace.tsx';
+import { Schedules } from './Schedules.tsx';
+import { useEffect, useState } from 'react';
+import { Activity, CalendarClock, Puzzle, Settings2 } from 'lucide-react';
 import { MODEL_NAMES, type Catalog, type Project } from '../shared/types.ts';
-import {
-  efforts,
-  maxWindow,
-  modelIds,
-  plugins,
-  type Preferences,
-  type Schedule,
-  type ScheduleSpec,
-  type UsageReport,
-} from '../shared/workbench.ts';
+import { efforts, maxWindow, modelIds, type Preferences, type UsageReport } from '../shared/workbench.ts';
 import { api, errorText } from './api.ts';
 
 export type ControlPage = 'settings' | 'usage' | 'plugins' | 'schedules';
@@ -33,26 +13,11 @@ export const pageNames: Record<ControlPage, string> = {
   plugins: '插件市场',
   schedules: '定时任务',
 };
-const icons = {
-  deepReports: BookOpenText,
-  statistics: Activity,
-  files: Folder,
-  terminal: Terminal,
-  inspection: Activity,
-  clarify: MessageCircle,
-  search: Globe,
-  documents: Image,
-  diagrams: Workflow,
-};
 const usd = (v: number | null) =>
   v === null
     ? '待结算'
     : '$' + (v / 1e6).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 5 });
 const hit = (n: number, total: number) => (total ? ((100 * n) / total).toFixed(1) + '%' : '—');
-const dateInput = (time: number) => {
-  const d = new Date(time);
-  return new Date(time - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
 type Props = {
   page: ControlPage;
   prefs: Preferences;
@@ -60,20 +25,13 @@ type Props = {
   projects: Project[];
   save: (p: Preferences) => Promise<void>;
   go: (r: string) => void;
+  refresh: () => void;
 };
-export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props) {
+export function ControlRoom({ page, prefs, catalog, projects, save, go, refresh }: Props) {
   const [draft, setDraft] = useState<Preferences>(prefs),
     [message, setMessage] = useState(''),
     [pending, setPending] = useState(false);
-  const [usage, setUsage] = useState<UsageReport>(),
-    [schedules, setSchedules] = useState<Schedule[]>([]),
-    [query, setQuery] = useState('');
-  const [target, setTarget] = useState(projects[0]?.id ?? ''),
-    [prompt, setPrompt] = useState(''),
-    [frequency, setFrequency] = useState<ScheduleSpec['frequency']>('once'),
-    [model, setModel] = useState<ScheduleSpec['model']>('default'),
-    [start, setStart] = useState(() => dateInput(Date.now() + 3600000));
-  const scheduleKey = useRef<{ signature: string; id: string } | null>(null);
+  const [usage, setUsage] = useState<UsageReport>();
   const [day, setDay] = useState('');
   useEffect(() => {
     setDraft(prefs);
@@ -85,14 +43,6 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
       api<UsageReport>('/usage')
         .then((v) => {
           if (live) setUsage(v);
-        })
-        .catch((e) => {
-          if (live) setMessage(errorText(e));
-        });
-    if (page === 'schedules')
-      api<Schedule[]>('/schedules')
-        .then((v) => {
-          if (live) setSchedules(v);
         })
         .catch((e) => {
           if (live) setMessage(errorText(e));
@@ -114,30 +64,6 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
       setPending(false);
     }
   }
-  useEffect(() => {
-    if (page !== 'schedules') return;
-    let keep = true;
-    const refresh = () => {
-      if (document.visibilityState === 'visible')
-        void api<Schedule[]>('/schedules')
-          .then((rows) => {
-            if (keep) setSchedules(rows);
-          })
-          .catch((e) => {
-            if (keep) setMessage(errorText(e));
-          });
-    };
-    const next = Math.min(...schedules.filter((s) => s.enabled && s.nextAt).map((s) => s.nextAt!)),
-      timer = Number.isFinite(next)
-        ? setTimeout(refresh, Math.min(2147483647, Math.max(10000, next - Date.now() + 10500)))
-        : undefined;
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      keep = false;
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [page, schedules]);
   const policy = (id: (typeof modelIds)[number], patch: Partial<Preferences['models'][typeof id]>) =>
     setDraft((d) => ({ ...d, models: { ...d.models, [id]: { ...d.models[id], ...patch } } }));
   return (
@@ -218,53 +144,7 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
           </button>
         </form>
       )}
-      {page === 'plugins' && (
-        <>
-          <p>
-            已安装 {prefs.installed.length} / {plugins.length} 个插件。安装或移除后，从下一轮对话生效。
-          </p>
-          <input
-            className="filter-input"
-            aria-label="搜索插件"
-            placeholder="搜索插件"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="plugin-grid">
-            {plugins
-              .filter((p) => (p.name + p.description + p.group).includes(query))
-              .map((p) => {
-                const installed = prefs.installed.includes(p.id),
-                  Icon = icons[p.id];
-                return (
-                  <article className="plugin-card" key={p.id}>
-                    <Icon size={21} />
-                    <small>{p.group}</small>
-                    <h3>{p.name}</h3>
-                    <p>{p.description}</p>
-                    <button
-                      type="button"
-                      aria-label={(installed ? '移除' : '安装') + p.name}
-                      disabled={pending}
-                      onClick={() =>
-                        void act(() =>
-                          save({
-                            ...prefs,
-                            installed: installed
-                              ? prefs.installed.filter((k) => k !== p.id)
-                              : [...prefs.installed, p.id],
-                          }),
-                        )
-                      }
-                    >
-                      {installed && <Check size={13} />} {installed ? '已安装 · 移除' : '安装插件'}
-                    </button>
-                  </article>
-                );
-              })}
-          </div>
-        </>
-      )}
+      {page === 'plugins' && <Marketplace prefs={prefs} save={save} changed={refresh} />}
       {page === 'usage' && (
         <>
           <p>时间按 UTC 统计。金额为本次模型和搜索用量的美元估算，未结算请求保留预算。</p>
@@ -403,155 +283,7 @@ export function ControlRoom({ page, prefs, catalog, projects, save, go }: Props)
           )}
         </>
       )}
-      {page === 'schedules' && (
-        <>
-          <p>
-            到期任务写入指定会话，使用同一套模型预算。在线时每 10 秒检查一次。云端休眠时按约 15
-            分钟的外部时钟唤醒，排队可能延迟。错过的周期合并执行一次。
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void act(async () => {
-                const signature = JSON.stringify([target, prompt, frequency, model, start]);
-                if (scheduleKey.current?.signature !== signature)
-                  scheduleKey.current = { signature, id: crypto.randomUUID() };
-                setSchedules(
-                  await api<Schedule[]>('/schedules', 'POST', {
-                    requestId: scheduleKey.current.id,
-                    projectId: target,
-                    prompt,
-                    frequency,
-                    model,
-                    start: new Date(start).getTime(),
-                    zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                  }),
-                );
-                scheduleKey.current = null;
-                setPrompt('');
-              }, '定时任务已创建。');
-            }}
-          >
-            <label>
-              所属会话
-              <select required value={target} onChange={(e) => setTarget(e.target.value)}>
-                <option value="" disabled>
-                  选择已有会话
-                </option>
-                {projects.map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              任务内容
-              <textarea
-                required
-                maxLength={3000}
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="例如：联网查询本周的前端工具更新，给出来源"
-              />
-            </label>
-            <div className="control-fields">
-              <label>
-                重复
-                <select
-                  value={frequency}
-                  onChange={(e) => setFrequency(e.target.value as typeof frequency)}
-                >
-                  {Object.entries({
-                    once: '仅一次',
-                    hourly: '每小时',
-                    daily: '每天',
-                    weekly: '每周',
-                  }).map(([k, l]) => (
-                    <option value={k} key={k}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                开始时间 · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                <input
-                  required
-                  type="datetime-local"
-                  value={start}
-                  onChange={(e) => setStart(e.target.value)}
-                />
-              </label>
-              <label>
-                模型
-                <select value={model} onChange={(e) => setModel(e.target.value as typeof model)}>
-                  <option value="default">访客默认模型</option>
-                  {catalog.available.map((m) => (
-                    <option value={m} key={m}>
-                      {MODEL_NAMES[m]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <button className="primary-action" disabled={pending || !projects.length}>
-              创建定时任务
-            </button>
-            {!projects.length && (
-              <button type="button" onClick={() => go('home')}>
-                先创建一个会话
-              </button>
-            )}
-          </form>
-          <h2>已保存的任务</h2>
-          {schedules.map((s) => (
-            <article className="schedule-row" key={s.id}>
-              <div>
-                <b>{s.prompt}</b>
-                <small>
-                  {s.projectTitle} ·{' '}
-                  {s.enabled
-                    ? '下次 ' + new Date(s.nextAt!).toLocaleString()
-                    : s.frequency === 'once' && s.lastAt
-                      ? '已执行'
-                      : '已暂停'}
-                  {s.lastAt ? ' · 上次 ' + new Date(s.lastAt).toLocaleString() : ''}
-                </small>
-                {s.error && <small>{s.error}</small>}
-              </div>
-              <button onClick={() => go(s.projectId)}>查看会话</button>
-              {(s.enabled || s.frequency !== 'once' || !s.lastAt) && (
-                <button
-                  disabled={pending}
-                  onClick={() =>
-                    void act(async () =>
-                      setSchedules(
-                        await api('/schedules/' + s.id, 'PUT', {
-                          action: s.enabled ? 'pause' : 'resume',
-                        }),
-                      ),
-                    )
-                  }
-                >
-                  {s.enabled ? '暂停' : '恢复'}
-                </button>
-              )}
-              <button
-                disabled={pending}
-                onClick={() =>
-                  void act(async () =>
-                    setSchedules(await api('/schedules/' + s.id, 'PUT', { action: 'delete' })),
-                  )
-                }
-              >
-                移除
-              </button>
-            </article>
-          ))}
-          {!schedules.length && <p>还没有定时任务。</p>}
-        </>
-      )}
+      {page === 'schedules' && <Schedules projects={projects} catalog={catalog} go={go} />}
     </section>
   );
 }

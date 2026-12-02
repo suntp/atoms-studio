@@ -39,11 +39,20 @@
   window.addEventListener('error', (e) => report(e.error || e.message));
   window.addEventListener('unhandledrejection', (e) => report(e.reason));
   window.addEventListener('message', function connect(event) {
-    if (event.source !== parent || event.data?.type !== 'atoms-connect' || event.ports.length !== 1)
-      return;
+    if (event.source !== parent || event.data?.type !== 'atoms-connect' || event.ports.length !== 1) return;
     window.removeEventListener('message', connect);
     port = event.ports[0];
+    const root = document.getElementById('app');
+    let editor, layer;
     port.onmessage = ({ data }) => {
+      if (data.type === 'edit-mode') {
+        editor?.mode(data.mode);
+        return;
+      }
+      if (data.type === 'visual-edits') {
+        layer?.update(data.edits);
+        return;
+      }
       if (data.type === 'inspect') {
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
@@ -107,7 +116,9 @@
     const style = document.createElement('style');
     style.textContent = artifact.css;
     document.head.append(style);
-    document.getElementById('app').innerHTML = artifact.html;
+    root.innerHTML = artifact.html;
+    layer = installVisualLayer(root, artifact.edits || []);
+    editor = installFrameEditor(root, (m) => port.postMessage(m));
     const behavior = document.createElement('script');
     behavior.nonce = nonce;
     behavior.textContent = artifact.js;

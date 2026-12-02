@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
-import { CronExpressionParser } from 'cron-parser';
+import { MarketStore } from './market.ts';
+import { DateTime } from 'luxon';
 import { config, PublicError } from './config.ts';
 import { defaultPreferences, efforts, maxWindow, modelIds, plugins } from '../shared/workbench.ts';
 import type {
@@ -11,6 +12,7 @@ import type {
   Preferences,
   Schedule,
   ScheduleSpec,
+  ScheduleNotice,
   UiAudit,
   Upload,
   UsageReport,
@@ -56,9 +58,7 @@ export function filePath(input: unknown): string {
     !name ||
     name
       .split('/')
-      .some(
-        (s) => !s || s === '.' || s === '..' || s.startsWith('.') || !/^[-\p{L}\p{N}_ .()]+$/u.test(s),
-      )
+      .some((s) => !s || s === '.' || s === '..' || s.startsWith('.') || !/^[-\p{L}\p{N}_ .()]+$/u.test(s))
   )
     return fail('文件名须是项目内的相对路径。');
   return name;
@@ -98,35 +98,45 @@ export function uploadsOf(value: unknown): Upload[] {
 }
 export function nextOccurrence(s: ScheduleSpec, after: number) {
   if (s.frequency === 'once') return null;
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: s.zone,
-    hourCycle: 'h23',
-    weekday: 'short',
-    hour: 'numeric',
-    minute: 'numeric',
-  }).formatToParts(s.start);
-  const get = (key: string) => parts.find((p) => p.type === key)!.value;
-  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
-  const expression = `${Number(get('minute'))} ${s.frequency === 'hourly' ? '*' : Number(get('hour'))} * * ${s.frequency === 'weekly' ? day : '*'}`;
-  return CronExpressionParser.parse(expression, { tz: s.zone, currentDate: new Date(after) })
-    .next()
-    .getTime();
+  const units = {
+    minutely: 'minutes',
+    hourly: 'hours',
+    daily: 'days',
+    weekly: 'weeks',
+    monthly: 'months',
+  } as const;
+  const unit = units[s.frequency],
+    step = s.every ?? 1;
+  const anchor = DateTime.fromMillis(s.start, { zone: s.zone }),
+    cursor = DateTime.fromMillis(after, { zone: s.zone });
+  let periods = Math.max(0, Math.floor(cursor.diff(anchor, unit).get(unit) / step));
+  let candidate = anchor.plus({ [unit]: periods * step });
+  while (candidate.toMillis() <= after) candidate = anchor.plus({ [unit]: ++periods * step });
+  return candidate.toMillis();
 }
-const scheduleCols = `s.id,s.project_id AS projectId,p.title AS projectTitle,s.prompt,s.model,s.frequency,s.start_at AS start,s.zone,s.enabled,s.next_at AS nextAt,s.last_at AS lastAt,s.last_run AS lastRun,s.error`;
+const scheduleCols = `s.id,COALESCE(s.project_id,'') AS projectId,s.target,s.every,s.notification,COALESCE(p.title,'新聊天') AS projectTitle,
+ s.prompt,s.model,s.frequency,s.start_at AS start,s.zone,s.enabled,s.next_at AS nextAt,s.last_at AS lastAt,s.last_run AS lastRun,
+ (SELECT project_id FROM runs WHERE id=s.last_run) AS lastProjectId,s.error`;
 export class WorkspaceData {
-  constructor(private db: DatabaseSync) {}
+  readonly market: MarketStore;
+  constructor(private db: DatabaseSync) {
+    this.market = new MarketStore(db);
+  }
   preferences(owner: string): Preferences {
     const row = this.db.prepare('SELECT preferences_json AS prefs FROM visitors WHERE id=?').get(owner);
     if (!row) throw new PublicError(404, '访客不存在。');
     const v = JSON.parse(String(row.prefs));
-    return v.models ? cleanPrefs(v) : defaultPreferences();
+    const prefs = v.models ? cleanPrefs(v) : defaultPreferences();
+    const skills = this.market
+      .skills(owner)
+      .filter((s) => s.enabled)
+      .map(({ id, name, description, instructions }) => ({ id, name, description, instructions }));
+    return skills.length ? { ...prefs, skills } : prefs;
   }
   savePreferences(owner: string, v: unknown) {
     const prefs = cleanPrefs(v);
-    this.db
-      .prepare('UPDATE visitors SET preferences_json=? WHERE id=?')
-      .run(JSON.stringify(prefs), owner);
-    return prefs;
+    this.db.prepare('UPDATE visitors SET preferences_json=? WHERE id=?').run(JSON.stringify(prefs), owner);
+    return this.preferences(owner);
   }
   files(project: string): FileItem[] {
     return this.db
@@ -147,10 +157,7 @@ export class WorkspaceData {
     if (typeof content !== 'string' || Buffer.byteLength(content) > 96_000)
       throw new PublicError(413, '单个文本文件最多 96 KB。');
     const others = this.files(project).filter((x) => x.path !== path);
-    if (
-      others.length >= 100 ||
-      others.reduce((n, x) => n + x.size, Buffer.byteLength(content)) > 768_000
-    )
+    if (others.length >= 100 || others.reduce((n, x) => n + x.size, Buffer.byteLength(content)) > 768_000)
       throw new PublicError(413, '项目文件空间已满。');
     this.db
       .prepare(
@@ -269,20 +276,43 @@ export class WorkspaceData {
       models,
     };
   }
+  scheduleNotices(owner: string): ScheduleNotice[] {
+    return this.db
+      .prepare(
+        `SELECT r.id,r.project_id AS projectId,s.prompt,r.status,r.finished_at AS finishedAt
+      FROM schedules s JOIN schedule_runs m ON m.schedule_id=s.id JOIN runs r ON r.id=m.run_id
+      WHERE s.owner=? AND r.finished_at IS NOT NULL AND (s.notification='all' OR
+      (s.notification='important' AND (r.status='failed' OR r.kind IN ('app','clarify','report'))))
+      ORDER BY r.finished_at DESC LIMIT 24`,
+      )
+      .all(owner) as unknown as ScheduleNotice[];
+  }
+  isDue(s: Schedule) {
+    return !!this.db
+      .prepare('SELECT 1 FROM schedules WHERE id=? AND enabled=1 AND next_at=?')
+      .get(s.id, s.nextAt);
+  }
   schedules(owner: string): Schedule[] {
     return this.db
       .prepare(
-        `SELECT ${scheduleCols} FROM schedules s JOIN projects p ON p.id=s.project_id WHERE p.visitor_id=? ORDER BY s.start_at DESC`,
+        `SELECT ${scheduleCols} FROM schedules s LEFT JOIN projects p ON p.id=s.project_id WHERE s.owner=? ORDER BY s.start_at DESC`,
       )
       .all(owner)
       .map((x) => ({ ...x, enabled: !!x.enabled })) as unknown as Schedule[];
   }
   schedule(owner: string, v: ScheduleSpec, key?: string) {
-    if (!this.db.prepare('SELECT id FROM projects WHERE id=? AND visitor_id=?').get(v.projectId, owner))
+    const target = v.target ?? 'existing',
+      every = v.every ?? 1;
+    if (!['existing', 'new'].includes(target) || !Number.isInteger(every) || every < 1 || every > 999)
+      return fail('无效的运行目标或重复间隔。');
+    if (
+      target === 'existing' &&
+      !this.db.prepare('SELECT id FROM projects WHERE id=? AND visitor_id=?').get(v.projectId, owner)
+    )
       throw new PublicError(404, '找不到项目。');
     const id = key
       ? createHash('sha256')
-          .update(JSON.stringify([owner, v.projectId, key]))
+          .update(JSON.stringify([owner, target === 'existing' ? v.projectId : '', key]))
           .digest('hex')
       : randomUUID();
     if (key) {
@@ -293,17 +323,21 @@ export class WorkspaceData {
           existing.model !== v.model ||
           existing.frequency !== v.frequency ||
           existing.start !== v.start ||
-          existing.zone !== v.zone
+          existing.zone !== v.zone ||
+          existing.every !== every ||
+          existing.target !== target ||
+          existing.notification !== (v.notification ?? 'important')
         )
           throw new PublicError(409, '这次定时请求的内容已改变。');
         return id;
       }
     }
     if (
+      !['important', 'none', 'all'].includes(v.notification ?? 'important') ||
       !v.prompt?.trim() ||
       v.prompt.length > 3000 ||
       !(v.model === 'default' || config.models.includes(v.model)) ||
-      !['once', 'hourly', 'daily', 'weekly'].includes(v.frequency) ||
+      !['once', 'minutely', 'hourly', 'daily', 'weekly', 'monthly'].includes(v.frequency) ||
       typeof v.zone !== 'string' ||
       !v.zone ||
       v.zone.length > 80 ||
@@ -320,9 +354,22 @@ export class WorkspaceData {
     if (this.schedules(owner).length >= 12) throw new PublicError(429, '最多可保存 12 个定时任务。');
     this.db
       .prepare(
-        'INSERT INTO schedules(id,project_id,prompt,model,frequency,start_at,zone,next_at) VALUES(?,?,?,?,?,?,?,?)',
+        'INSERT INTO schedules(id,owner,target,project_id,prompt,model,frequency,every,start_at,zone,next_at,notification) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
       )
-      .run(id, v.projectId, v.prompt.trim(), v.model, v.frequency, v.start, v.zone, v.start);
+      .run(
+        id,
+        owner,
+        target,
+        target === 'new' ? null : v.projectId,
+        v.prompt.trim(),
+        v.model,
+        v.frequency,
+        every,
+        v.start,
+        v.zone,
+        v.start,
+        v.notification ?? 'important',
+      );
     return id;
   }
   changeSchedule(owner: string, id: string, action: 'pause' | 'resume' | 'delete') {
@@ -345,16 +392,18 @@ export class WorkspaceData {
   due(now: number) {
     return this.db
       .prepare(
-        `SELECT ${scheduleCols},p.visitor_id AS owner FROM schedules s JOIN projects p ON p.id=s.project_id WHERE s.enabled=1 AND s.next_at<=? ORDER BY s.next_at LIMIT 12`,
+        `SELECT ${scheduleCols},s.owner FROM schedules s LEFT JOIN projects p ON p.id=s.project_id WHERE s.enabled=1 AND s.next_at<=? ORDER BY s.next_at LIMIT 12`,
       )
       .all(now) as unknown as (Schedule & { owner: string })[];
   }
   advanced(s: Schedule, now: number, run: string | null, error: string | null) {
     const next = nextOccurrence(s, now);
-    this.db
+    const changed = this.db
       .prepare(
         'UPDATE schedules SET next_at=?,enabled=?,last_at=?,last_run=?,error=? WHERE id=? AND enabled=1 AND next_at=?',
       )
       .run(next, next === null ? 0 : 1, now, run, error, s.id, s.nextAt);
+    if (changed.changes && run)
+      this.db.prepare('INSERT OR IGNORE INTO schedule_runs VALUES(?,?)').run(run, s.id);
   }
 }

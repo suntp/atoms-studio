@@ -5,11 +5,17 @@ export function startScheduler(store: Store, wake: () => void) {
     for (const schedule of store.workspace.due(now)) {
       try {
         store.transaction(() => {
-          const p = store.project(schedule.owner, schedule.projectId),
+          if (!store.workspace.isDue(schedule)) return;
+          const key = 'schedule:' + schedule.id + ':' + schedule.nextAt;
+          const p =
+              schedule.target === 'new'
+                ? store.createProject(schedule.owner, schedule.prompt.slice(0, 60), key)
+                : store.project(schedule.owner, schedule.projectId),
             prefs = store.workspace.preferences(schedule.owner);
           const model = resolveModel(schedule.model, prefs.defaultModel);
           const run = store.admit(schedule.owner, p.id, {
-            requestId: 'schedule:' + schedule.id + ':' + schedule.nextAt,
+            requestId: key,
+            enqueue: true,
             baseId: p.currentId,
             choice: schedule.model,
             model,

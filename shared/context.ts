@@ -7,6 +7,8 @@ export type RouteSetup = {
   plugins: number;
   pluginCount: number;
   framing: number;
+  skillTokens?: number;
+  skillCount?: number;
 };
 export type NextContext = {
   setup: Record<ModelId, RouteSetup>;
@@ -50,7 +52,14 @@ export function projectContext(
   }
   const retained = plan.project + history + Math.max(0, turns - 1);
   const draftTokens = draft.text + draft.images * imageTokenEstimate;
-  const used = setup.system + setup.tools + setup.plugins + setup.framing + retained + draftTokens;
+  const used =
+    setup.system +
+    (setup.skillTokens ?? 0) +
+    setup.tools +
+    setup.plugins +
+    setup.framing +
+    retained +
+    draftTokens;
   return { used, setup, retained, turns, draftTokens };
 }
 

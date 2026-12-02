@@ -1,21 +1,35 @@
 import type { UiAudit } from '../shared/workbench.ts';
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import type { VersionDetail, StateSnapshot } from '../shared/types.ts';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import type { VersionDetail, StateSnapshot, VisualEdit } from '../shared/types.ts';
 import { api, errorText } from './api.ts';
 import runtime from './preview-runtime.js?raw';
 
+import visualLayer from '../shared/visual-layer.js?raw';
+import frameEditor from './frame-editor.js?raw';
+import { PreviewEditor, type Selection, type EditMode } from './PreviewEditor.tsx';
+import { validEdits } from '../shared/visual.ts';
+
 function frameDocument(v: VersionDetail) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const data = JSON.stringify(v.artifact)
+  const data = JSON.stringify({
+    html: v.artifact.html,
+    css: v.artifact.css,
+    js: v.artifact.js,
+    edits: v.artifact.source?.edits ?? [],
+  })
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
   const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`;
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#202333}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">${runtime}</script></body></html>`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#202333}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">const installVisualLayer = ${visualLayer};
+const installFrameEditor = ${frameEditor};
+${runtime}</script></body></html>`;
 }
 export type PreviewControl = { flush: () => Promise<void>; inspect: () => void };
 type Props = {
   inspection: boolean;
+  busy: boolean;
+  onSaved: () => Promise<void>;
   onAudit: (r: UiAudit) => void;
   data: VersionDetail;
   historical: boolean;
@@ -23,19 +37,71 @@ type Props = {
   onError: (s: string) => void;
 };
 export const Preview = forwardRef<PreviewControl, Props>(function Preview(
-  { data, historical, onStatus, onError, inspection, onAudit },
+  { data, historical, onStatus, onError, inspection, onAudit, busy, onSaved },
   ref,
 ) {
+  const initial = data.artifact.source?.edits ?? [];
+  const [edits, setEdits] = useState(initial),
+    [mode, setMode] = useState<EditMode>('off'),
+    [selected, setSelected] = useState<Selection[]>([]),
+    [saving, setSaving] = useState(false);
+  const port = useRef<MessagePort | null>(null),
+    current = useRef(edits),
+    modeRef = useRef(mode),
+    retry = useRef({ key: '', body: '' });
+  const dirty = JSON.stringify(edits) !== JSON.stringify(initial);
+  const changeMode = (next: EditMode) => {
+    modeRef.current = next;
+    setMode(next);
+    setSelected([]);
+    port.current?.postMessage({ type: 'edit-mode', mode: next });
+  };
+  function publish(next: VisualEdit[]) {
+    if (!validEdits(next)) {
+      onError('所选元素或编辑内容超出可保存的范围。');
+      return;
+    }
+    current.current = next;
+    setEdits(next);
+    port.current?.postMessage({ type: 'visual-edits', edits: next });
+  }
+  function patch(selectors: string[], styles?: Record<string, string>, texts?: Record<string, string>) {
+    const map = new Map(current.current.map((p) => [p.selector, p]));
+    for (const selector of selectors) {
+      const p = map.get(selector) ?? { selector };
+      map.set(selector, {
+        ...p,
+        ...(styles && { styles: { ...p.styles, ...styles } }),
+        ...(texts && { texts: { ...p.texts, ...texts } }),
+      });
+    }
+    publish([...map.values()]);
+  }
+  async function saveEdit() {
+    if (!dirty || saving) return;
+    setSaving(true);
+    try {
+      await flush.current();
+      const body = JSON.stringify(current.current);
+      if (retry.current.body !== body) retry.current = { body, key: crypto.randomUUID() };
+      await api('/versions/' + data.version.id + '/edits', 'POST', {
+        requestId: retry.current.key,
+        edits: current.current,
+      });
+      changeMode('off');
+      await onSaved();
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  }
   const holder = useRef<HTMLDivElement>(null),
     flush = useRef<() => Promise<void>>(() => Promise.resolve());
   const callbacks = useRef({ onStatus, onError, inspection, onAudit });
   callbacks.current = { onStatus, onError, inspection, onAudit };
   const inspect = useRef<() => void>(() => {});
-  useImperativeHandle(
-    ref,
-    () => ({ flush: () => flush.current(), inspect: () => inspect.current() }),
-    [],
-  );
+  useImperativeHandle(ref, () => ({ flush: () => flush.current(), inspect: () => inspect.current() }), []);
   useEffect(() => {
     const host = holder.current!;
     let snapshot = data.state,
@@ -49,6 +115,7 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';
     const channel = new MessageChannel();
+    port.current = channel.port1;
     let auditPending = false;
     inspect.current = () => {
       if (
@@ -77,7 +144,23 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
         : Promise.resolve();
     channel.port1.onmessage = async ({ data: m }) => {
       if (closed || !m || typeof m !== 'object') return;
+      if (m.type === 'selection') {
+        if (Array.isArray(m.items)) setSelected(m.items.slice(0, 80));
+        return;
+      }
+      if (m.type === 'edit-text') {
+        if (
+          !historical &&
+          modeRef.current === 'text' &&
+          typeof m.selector === 'string' &&
+          Number.isInteger(m.index) &&
+          typeof m.value === 'string'
+        )
+          patch([m.selector], undefined, { [m.index]: m.value });
+        return;
+      }
       if (m.type === 'booted') {
+        channel.port1.postMessage({ type: 'edit-mode', mode: modeRef.current });
         inspect.current();
         return;
       }
@@ -154,6 +237,7 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
       resize.disconnect();
       clearTimeout(resizeTimer);
       closed = true;
+      port.current = null;
       channel.port1.close();
       frame.onload = null;
       frame.remove();
@@ -164,5 +248,29 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
       }
     };
   }, [data, historical]);
-  return <div className="preview-host" ref={holder} />;
+  return (
+    <div className="preview-editor-shell">
+      {!historical && (!busy || dirty) && (
+        <PreviewEditor
+          mode={mode}
+          setMode={changeMode}
+          selected={selected}
+          dirty={dirty}
+          saving={saving || busy}
+          save={() => void saveEdit()}
+          discard={() => {
+            publish(initial);
+            changeMode('off');
+          }}
+          style={(s) =>
+            patch(
+              selected.map((x) => x.selector),
+              s,
+            )
+          }
+        />
+      )}
+      <div className="preview-host" ref={holder} />
+    </div>
+  );
 });
