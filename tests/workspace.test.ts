@@ -92,6 +92,9 @@ test('a due occurrence is admitted once, survives a busy project and meters cach
   assert.equal(usage.days[0].input, 300);
   assert.equal(usage.days[0].cached, 200);
   assert.equal(usage.requests[0].cost, 10420);
+  db.reserve(r, 400, true);
+  const second = db.workspace.usage(owner).requests.find((row) => row.runId === r.id && row.number === 2)!;
+  assert.equal(second.reserved - usage.requests[0].reserved, 20_000);
   const daily = {
     ...s,
     frequency: 'daily' as const,

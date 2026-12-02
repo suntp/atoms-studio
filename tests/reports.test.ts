@@ -87,7 +87,7 @@ test('structured reports cite the collected evidence and render one checked, nav
   assert.ok(artifact.html.includes('id="ref-S1"'));
   assert.ok(markdown.includes('[S1](<https://example.org/record>)'));
   assert.deepEqual(
-    diagnose({ title: '静态介绍', summary: '简介', html: '<article>内容</article>', css: '', js: '' }),
+    diagnose({ title: '静态介绍', summary: '简介', html: '<article lang="zh-CN" dir="ltr">内容</article>', css: '', js: '' }),
     [],
   );
 });
@@ -123,7 +123,7 @@ test('Pi exposes effective tools and effort on the request where the delivery ph
         ],
       },
       {
-        apiKey: 'fixture-only',
+        apiKey: 'sk-local-offline-fixture',
         reasoning: 'high',
         onPayload: (payload) => {
           const body = payload as {
