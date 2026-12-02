@@ -1049,3 +1049,40 @@ table {
     margin-left: 0;
   }
 }
+
+.source-lines .syntax-keyword,
+.source-lines .syntax-tag,
+.source-lines .syntax-atrule {
+  color: #c9a8ff;
+}
+.source-lines .syntax-string,
+.source-lines .syntax-attr-value,
+.source-lines .syntax-template-string {
+  color: #c4e6a4;
+}
+.source-lines .syntax-function,
+.source-lines .syntax-class-name {
+  color: #8ad6f3;
+}
+.source-lines .syntax-number,
+.source-lines .syntax-boolean,
+.source-lines .syntax-constant {
+  color: #f6bc95;
+}
+.source-lines .syntax-property,
+.source-lines .syntax-attr-name,
+.source-lines .syntax-selector {
+  color: #f2cf88;
+}
+.source-lines .syntax-comment,
+.source-lines .syntax-doctype {
+  color: #90a2ba;
+}
+.control-page .market-search {
+  display: flex;
+  flex-direction: row;
+}
+.control-page .market-subhead select {
+  width: auto;
+  max-width: 100%;
+}

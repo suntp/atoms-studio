@@ -78,4 +78,9 @@ export type ProjectDetail = {
   nextScheduledAt: number | null;
   context: ContextMeter;
 };
-export type VersionDetail = { version: Version; artifact: Artifact; state: StateSnapshot };
+export type VersionDetail = {
+  version: Version;
+  artifact: Artifact;
+  state: StateSnapshot;
+  sources: LinkSource[];
+};

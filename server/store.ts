@@ -285,6 +285,7 @@ export class Store {
     const v = this.one<
       Version & {
         projectKey: string;
+        sourceLinks: string;
         html: string;
         css: string;
         js: string;
@@ -293,17 +294,18 @@ export class Store {
         rev: number;
       }
     >(
-      `SELECT ${versionCols},p.id AS projectKey,v.html,v.css,v.js,v.source_json,s.state_json,s.rev
+      `SELECT ${versionCols},p.id AS projectKey,r.sources_json AS sourceLinks,v.html,v.css,v.js,v.source_json,s.state_json,s.rev
       FROM versions v JOIN projects p ON p.id=v.project_id JOIN runs r ON r.id=v.run_id JOIN preview_state s ON s.version_id=v.id
       WHERE v.id=? AND p.visitor_id=?`,
       id,
       visitor,
     );
     if (!v) throw new PublicError(404, '找不到此版本。');
-    const { html, css, js, source_json, state_json, rev, projectKey, ...version } = v;
+    const { html, css, js, source_json, state_json, rev, projectKey, sourceLinks, ...version } = v;
     const a = { title: v.title, summary: v.summary, html, css, js };
     return {
       version,
+      sources: JSON.parse(sourceLinks),
       artifact: { ...a, source: source_json ? JSON.parse(source_json) : versionSource(a, projectKey) },
       state: { value: JSON.parse(state_json), rev },
     };

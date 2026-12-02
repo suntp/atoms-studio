@@ -73,6 +73,7 @@ test('v3 schedule ownership survives migration and manual edits stay outside bou
  INSERT INTO versions(id,project_id,run_id,version_no,source_hash,title,html,css,js,requirements_json,created_at) VALUES('v','p','base',1,'legacy','历史','<h1 id="t">标题</h1>','','','["原需求"]',1);
  INSERT INTO preview_state(version_id,updated_at) VALUES('v',1);
  UPDATE projects SET current_version_id='v';
+ UPDATE runs SET sources_json='[{"title":"原始资料","url":"https://example.org/report"}]' WHERE id='base';
  INSERT INTO schedules(id,project_id,prompt,model,frequency,start_at,zone,next_at,last_run) VALUES('s','p','原计划','default','daily',42,'Asia/Taipei',42,'base');`);
   raw.close();
   const db = new Store(file);
@@ -102,6 +103,8 @@ test('v3 schedule ownership survives migration and manual edits stay outside bou
   assert.equal(earlier.items.length, 32);
   assert.equal(new Set([...d.runs, ...earlier.items].map((r) => r.id)).size, 64);
   assert.equal(db.runHistory('a', 'p', earlier.next!).items[0].id, 'base');
+  assert.equal(db.version('a', 'v').sources[0].title, '原始资料');
+  assert.equal(db.version('a', v2).sources[0].title, '原始资料');
   const stored = new DatabaseSync(file, { readOnly: true });
   assert.equal(
     stored.prepare('SELECT requirements_json AS r FROM versions WHERE id=?').get(v2)?.r,

@@ -156,7 +156,7 @@ export function Schedules({
           <h2>计划</h2>
           <label>
             频率
-            <select value={freq} onChange={(e) => setFreq(e.target.value as typeof freq)}>
+            <select aria-label="频率" value={freq} onChange={(e) => setFreq(e.target.value as typeof freq)}>
               {Object.entries(frequencies).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -179,7 +179,11 @@ export function Schedules({
               </label>
               <label>
                 重复单位
-                <select value={unit} onChange={(e) => setUnit(e.target.value as typeof unit)}>
+                <select
+                  aria-label="重复单位"
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value as typeof unit)}
+                >
                   {Object.entries(units).map(([k, v]) => (
                     <option key={k} value={k}>
                       {v}
@@ -210,6 +214,7 @@ export function Schedules({
           <label>
             通知（站内）
             <select
+              aria-label="通知（站内）"
               value={notification}
               onChange={(e) => setNotification(e.target.value as typeof notification)}
             >
@@ -220,7 +225,11 @@ export function Schedules({
           </label>
           <label>
             模型
-            <select value={model} onChange={(e) => setModel(e.target.value as typeof model)}>
+            <select
+              aria-label="定时任务模型"
+              value={model}
+              onChange={(e) => setModel(e.target.value as typeof model)}
+            >
               <option value="default">访客默认模型</option>
               {catalog.available.map((m) => (
                 <option value={m} key={m}>

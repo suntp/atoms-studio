@@ -74,6 +74,10 @@ test('compiled project, manual versions and queued follow-ups share the correct 
   );
   assert.equal(db.version(owner, v1).artifact.source!.edits.length, 0);
   assert.ok(edited.artifact.source!.files.some((f) => f.path === 'src/data/label.ts'));
+  const stale = { ...input, requestId: 'stale-after-queue', enqueue: true };
+  assert.throws(() => db.admit(owner, p.id, stale), /刷新/);
+  db.admit(owner, p.id, { ...stale, followLatest: true });
+  assert.equal(db.pending()[0].baseId, v2);
   await assert.rejects(
     compileProject(
       'bad',
@@ -164,4 +168,13 @@ test('a marketplace manifest can explicitly declare skills relative to its repos
   };
   const docs = await remoteDocs('unit-fixture/root-market', 'writing');
   assert.equal(docs[0].instructions, 'Use plain language.');
+});
+
+test('syntax highlighting preserves every character and the colors of multiline tokens', async () => {
+  const { highlightLines } = await import('../src/source-highlighting.ts');
+  const code = '/* one\n   two */\nexport const value: number = 2;\n';
+  const lines = highlightLines('src/main.ts', code);
+  assert.equal(lines.map((row) => row.map((t) => t.text).join('')).join('\n'), code);
+  assert.equal(lines[1][0].type, 'comment');
+  assert.ok(lines[2].some((t) => t.type === 'keyword' && t.text === 'export'));
 });

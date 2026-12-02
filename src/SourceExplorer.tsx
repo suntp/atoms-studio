@@ -10,6 +10,7 @@ import {
   Folder,
   Search,
 } from 'lucide-react';
+import { highlightLines } from './source-highlighting.ts';
 import type { SourceFile } from '../shared/types.ts';
 type Tree = { folders: Map<string, Tree>; files: SourceFile[] };
 function directory(): Tree {
@@ -85,6 +86,7 @@ export function SourceExplorer({ files, title }: { files: SourceFile[]; title: s
       () => tree(files.filter((f) => f.path.toLowerCase().includes(query.trim().toLowerCase()))),
       [files, query],
     );
+  const lines = useMemo(() => (file ? highlightLines(file.path, file.content) : []), [file]);
   async function download() {
     try {
       const { zipSync, strToU8 } = await import('fflate'),
@@ -154,10 +156,18 @@ export function SourceExplorer({ files, title }: { files: SourceFile[]; title: s
         </header>
         {notice && <small role="status">{notice}</small>}
         <div className="source-lines" aria-label="当前文件内容" tabIndex={0}>
-          {file.content.split('\n').map((line, i) => (
+          {lines.map((line, i) => (
             <div key={i}>
               <i aria-hidden="true">{i + 1}</i>
-              <code>{line || ' '}</code>
+              <code>
+                {line.length
+                  ? line.map((p, i) => (
+                      <span key={i} className={p.type ? 'syntax-' + p.type : undefined}>
+                        {p.text}
+                      </span>
+                    ))
+                  : ' '}
+              </code>
             </div>
           ))}
         </div>

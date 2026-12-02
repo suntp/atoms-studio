@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   Check,
@@ -20,13 +20,16 @@ import {
 import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, ApiError, errorText, shortDate } from './api.ts';
-import { SourceExplorer } from './SourceExplorer.tsx';
 import { RunTiming } from './RunTiming.tsx';
 import { Answer, Sources } from './Answer.tsx';
 import { ProjectTools } from './ProjectTools.tsx';
 import type { OutputMode, Preferences, Upload, UiAudit } from '../shared/workbench.ts';
 import { Composer } from './Composer.tsx';
 import { Preview, type PreviewControl } from './Preview.tsx';
+
+const SourceExplorer = lazy(() =>
+  import('./SourceExplorer.tsx').then((m) => ({ default: m.SourceExplorer })),
+);
 
 type Props = {
   prefs: Preferences;
@@ -229,9 +232,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     return () => clearTimeout(timer);
   }, [detail?.nextScheduledAt, detail?.activeId, detail, refresh]);
   const selected = pinned ?? detail?.project.currentId ?? null;
-  const reportSources = selected
-    ? detail?.runs.find((r) => r.versionId === selected && r.sources.length > 0)?.sources
-    : null;
+  const reportSources = version?.version.id === selected ? version.sources : null;
   useEffect(() => {
     let keep = true;
     setAudit(null);
@@ -695,11 +696,13 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
           )}
         </div>
         {tab === 'code' && (
-          <SourceExplorer
-            key={version?.version.id}
-            files={version?.artifact.source?.files ?? []}
-            title={version?.artifact.title ?? 'project'}
-          />
+          <Suspense fallback={<p>正在载入源码…</p>}>
+            <SourceExplorer
+              key={version?.version.id}
+              files={version?.artifact.source?.files ?? []}
+              title={version?.artifact.title ?? 'project'}
+            />
+          </Suspense>
         )}
       </div>
     </section>
