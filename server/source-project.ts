@@ -8,12 +8,16 @@ const visualLayer = readFileSync(new URL('../shared/visual-layer.js', import.met
 const pathPattern = /^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:html|css|js|ts|json)$/;
 const entries = ['src/page.html', 'src/styles.css', 'src/main.ts'];
 const generated = new Set([
+  'src/atoms/env.d.ts',
+  'src/atoms/app.json',
   'src/atoms/boot.js',
   'src/atoms/visual.js',
   'src/atoms/visual-edits.json',
   'src/atoms/storage.js',
 ]);
-const storage = `const key = 'atoms:' + location.pathname;
+const storage = `import metadata from './app.json';
+document.title = metadata.title;
+const key = 'atoms:' + metadata.project + ':' + location.pathname;
 const load = async () => JSON.parse(localStorage.getItem(key) || '{"value":{},"rev":0}');
 let tail = Promise.resolve();
 function serial(fn) {
@@ -78,6 +82,44 @@ export function packSource(files: SourceFile[], edits: VisualEdit[] = [], classi
           2,
         ) + '\n',
     },
+    {
+      path: 'tsconfig.json',
+      content:
+        JSON.stringify(
+          {
+            compilerOptions: {
+              target: 'ES2022',
+              module: 'ESNext',
+              moduleResolution: 'Bundler',
+              lib: ['ES2022', 'DOM'],
+              strict: true,
+              allowJs: true,
+              resolveJsonModule: true,
+              noEmit: true,
+              types: ['vite/client'],
+            },
+            include: ['src'],
+          },
+          null,
+          2,
+        ) + '\n',
+    },
+    {
+      path: 'src/atoms/env.d.ts',
+      content: `type AtomsSnapshot<T> = { value: T; rev: number };
+interface Window {
+  atoms: { state: {
+    load<T = Record<string, any>>(): Promise<AtomsSnapshot<T>>;
+    save<T>(value: T, expected: number): Promise<AtomsSnapshot<T>>;
+    update<T = Record<string, any>>(fn: (value: T) => T): Promise<AtomsSnapshot<T>>;
+  } };
+}
+`,
+    },
+    {
+      path: 'src/atoms/app.json',
+      content: JSON.stringify({ title: 'Atoms App', project: 'standalone' }, null, 2) + '\n',
+    },
     { path: 'src/atoms/boot.js', content: boot },
     { path: 'src/atoms/storage.js', content: storage },
     { path: 'src/atoms/visual.js', content: 'export default ' + visualLayer },
@@ -94,6 +136,17 @@ export function sourceOf(a: Artifact): ProjectSource {
       true,
     )
   );
+}
+export function versionSource(a: Artifact, project: string): ProjectSource {
+  const source = sourceOf(a);
+  return {
+    ...source,
+    files: source.files.map((f) =>
+      f.path === 'src/atoms/app.json'
+        ? { ...f, content: JSON.stringify({ title: a.title, project }, null, 2) + '\n' }
+        : f,
+    ),
+  };
 }
 export function withVisualEdits(source: ProjectSource, edits: VisualEdit[]): ProjectSource {
   return {

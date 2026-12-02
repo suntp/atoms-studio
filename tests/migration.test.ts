@@ -58,3 +58,54 @@ test('a v1 database keeps its finished version, state, usage and outstanding Pi 
     raw.close();
   }
 });
+
+test('v3 schedule ownership survives migration and manual edits stay outside bounded conversation history', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'atoms-v3-')),
+    file = join(dir, 'atoms.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const raw = new DatabaseSync(file);
+  for (const name of ['schema', 'migrate-v2', 'migrate-v3'])
+    raw.exec(readFileSync(new URL('../server/' + name + '.sql', import.meta.url), 'utf8'));
+  raw.exec(`PRAGMA user_version=3;
+ INSERT INTO visitors(id,token_hash,created_at,last_seen_at) VALUES('a',zeroblob(32),1,1);
+ INSERT INTO projects(id,visitor_id,title,created_at,updated_at) VALUES('p','a','历史',1,1);
+ INSERT INTO runs(id,project_id,client_request_id,user_prompt,requested_choice,resolved_model,assistant_summary,status,drained,created_at) VALUES('base','p','base','原需求','default','gpt-6.2-sol','已构建','succeeded',1,1);
+ INSERT INTO versions(id,project_id,run_id,version_no,source_hash,title,html,css,js,requirements_json,created_at) VALUES('v','p','base',1,'legacy','历史','<h1 id="t">标题</h1>','','','["原需求"]',1);
+ INSERT INTO preview_state(version_id,updated_at) VALUES('v',1);
+ UPDATE projects SET current_version_id='v';
+ INSERT INTO schedules(id,project_id,prompt,model,frequency,start_at,zone,next_at,last_run) VALUES('s','p','原计划','default','daily',42,'Asia/Taipei',42,'base');`);
+  raw.close();
+  const db = new Store(file);
+  t.after(() => db.close());
+  const old = db.workspace.schedules('a')[0];
+  assert.deepEqual(
+    [old.target, old.projectId, old.every, old.zone, old.lastProjectId],
+    ['existing', 'p', 1, 'Asia/Taipei', 'p'],
+  );
+  assert.deepEqual(db.workspace.schedules(db.visitor(undefined).id), []);
+  const seed = new DatabaseSync(file);
+  // Bare metadata fills the existing page and daily allowance in one write; no repeated agent runs.
+  seed.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<63)
+ INSERT INTO runs(id,project_id,client_request_id,user_prompt,requested_choice,resolved_model,assistant_summary,status,drained,manual,created_at)
+ SELECT 'm'||i,'p','m'||i,'手动编辑网页','default','gpt-6.2-sol','已保存','succeeded',1,1,unixepoch()*1000 FROM n;`);
+  seed.close();
+  const v2 = db.editPreview('a', 'v', '64', [{ selector: '#app #t', texts: { 0: '新版' } }]);
+  assert.equal(db.editPreview('a', v2, 'unchanged', [{ selector: '#app #t', texts: { 0: '新版' } }]), v2);
+  assert.throws(() => db.editPreview('a', v2, '65', []), /64/);
+  assert.deepEqual(
+    db.memory('p', '', 1000).map((row) => ({ ...row })),
+    [{ user: '原需求', assistant: '已构建' }],
+  );
+  const d = db.detail('a', 'p'),
+    earlier = db.runHistory('a', 'p', d.olderRuns!);
+  assert.equal(d.runs.length, 32);
+  assert.equal(earlier.items.length, 32);
+  assert.equal(new Set([...d.runs, ...earlier.items].map((r) => r.id)).size, 64);
+  assert.equal(db.runHistory('a', 'p', earlier.next!).items[0].id, 'base');
+  const stored = new DatabaseSync(file, { readOnly: true });
+  assert.equal(
+    stored.prepare('SELECT requirements_json AS r FROM versions WHERE id=?').get(v2)?.r,
+    '["原需求"]',
+  );
+  stored.close();
+});

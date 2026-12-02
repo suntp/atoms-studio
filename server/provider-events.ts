@@ -30,6 +30,7 @@ type Wire = {
 type Snapshot = {
   text: string;
   analysisShown: boolean;
+  responded: boolean;
   liveText: boolean;
   sourceLimit: number;
   related: PublicBlock[];
@@ -69,7 +70,12 @@ export class ProviderEvents {
         // Put them on the request so the current phase can select the effective tool list and effort.
         const requestModel = {
           ...model,
-          compat: { ...model.compat, supportsAdditionalTools: false, supportsToolSearch: false, supportsMidConvoEffort: false },
+          compat: {
+            ...model.compat,
+            supportsAdditionalTools: false,
+            supportsToolSearch: false,
+            supportsMidConvoEffort: false,
+          },
         };
         return provider.streamSimple(requestModel, context, {
           ...options,
@@ -101,6 +107,7 @@ export class ProviderEvents {
       s = {
         text: '',
         analysisShown: false,
+        responded: false,
         liveText,
         sourceLimit,
         related: [],
@@ -124,6 +131,15 @@ export class ProviderEvents {
   accept(id: string, e: Wire) {
     const s = this.states.get(id);
     if (!s) return;
+    if (
+      !s.responded &&
+      (e.type === 'response.output_item.added' ||
+        (e.delta &&
+          (e.type === 'response.output_text.delta' || e.type === 'response.reasoning_summary_text.delta')))
+    ) {
+      s.responded = true;
+      this.db.firstResponse(id);
+    }
     const add = (b: PublicBlock) => {
       if (
         !b.url ||

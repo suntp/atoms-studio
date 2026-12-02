@@ -7,7 +7,7 @@
   document.head.append(style);
   function render() {
     queued = false;
-    const touched = new Set();
+    const desired = new Map();
     for (const patch of patches) {
       if (!patch.texts) continue;
       const el = document.querySelector(patch.selector);
@@ -15,13 +15,15 @@
       for (const [index, value] of Object.entries(patch.texts)) {
         const node = el.childNodes[Number(index)];
         if (!node || node.nodeType !== Node.TEXT_NODE) continue;
-        touched.add(node);
-        if (!original.has(node)) original.set(node, node.data);
-        if (node.data !== value) node.data = value;
+        desired.set(node, value);
       }
     }
+    for (const [node, value] of desired) {
+      if (!original.has(node)) original.set(node, node.data);
+      if (node.data !== value) node.data = value;
+    }
     for (const [node, value] of original) {
-      if (!touched.has(node)) {
+      if (!desired.has(node)) {
         if (root.contains(node) && node.data !== value) node.data = value;
         original.delete(node);
       }

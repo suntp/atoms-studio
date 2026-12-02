@@ -115,6 +115,7 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';
     const channel = new MessageChannel();
+    let textStart: VisualEdit[] | null = null;
     port.current = channel.port1;
     let auditPending = false;
     inspect.current = () => {
@@ -146,6 +147,15 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
       if (closed || !m || typeof m !== 'object') return;
       if (m.type === 'selection') {
         if (Array.isArray(m.items)) setSelected(m.items.slice(0, 80));
+        return;
+      }
+      if (m.type === 'edit-text-begin' && modeRef.current === 'text') {
+        textStart = current.current;
+        return;
+      }
+      if (m.type === 'edit-text-cancel' && modeRef.current === 'text') {
+        if (textStart) publish(textStart);
+        textStart = null;
         return;
       }
       if (m.type === 'edit-text') {

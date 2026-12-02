@@ -50,13 +50,13 @@
     document.body.append(input);
     input.focus();
     input.select();
+    send({ type: 'edit-text-begin', selector, index });
     const change = () => send({ type: 'edit-text', selector, index, value: input.value });
     input.addEventListener('input', change);
     input.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       if (e.key === 'Escape') {
-        input.value = original;
-        change();
+        send({ type: 'edit-text-cancel', selector, index });
         closeEditor();
       }
       if (e.key === 'Enter' && !e.shiftKey) {

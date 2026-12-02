@@ -72,6 +72,8 @@ export type ProjectDetail = {
   project: Project;
   versions: Version[];
   runs: Run[];
+  olderRuns: string | null;
+  olderVersions: string | null;
   activeId: string | null;
   nextScheduledAt: number | null;
   context: ContextMeter;

@@ -27,7 +27,9 @@ export function RunTiming({ run }: { run: Run }) {
             {duration(end - start)}
           </span>
           {run.firstResponseAt && (
-            <span title={clock(run.firstResponseAt)}>首次输出 {duration(run.firstResponseAt - start)}</span>
+            <time dateTime={new Date(run.firstResponseAt).toISOString()}>
+              首响 {clock(run.firstResponseAt)}（{duration(run.firstResponseAt - start)}）
+            </time>
           )}
           {run.finishedAt && (
             <time dateTime={new Date(end).toISOString()} title={new Date(end).toLocaleString()}>

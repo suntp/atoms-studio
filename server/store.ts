@@ -19,7 +19,7 @@ import type {
 } from '../shared/workbench.ts';
 import { defaultPreferences } from '../shared/workbench.ts';
 import { config, prices, PublicError } from './config.ts';
-import { sourceOf, withVisualEdits } from './source-project.ts';
+import { sourceOf, versionSource, withVisualEdits } from './source-project.ts';
 import { validEdits } from '../shared/visual.ts';
 import { artifactHash, stateJson } from './validation.ts';
 import type {
@@ -77,11 +77,12 @@ export type Work = {
   status: Run['status'];
   invalid: number;
   profile: string | null;
+  manual: number;
   scope: 'legacy' | 'project';
   deliveryJson: string | null;
 };
 const workCols = `r.id,r.project_id AS projectId,r.base_version_id AS baseId,r.resolved_model AS model,
- r.user_prompt AS prompt,CASE WHEN r.runtime_scope='project' THEN (SELECT conversation_id FROM isolated_runtimes WHERE project_id=p.id) ELSE p.agent_conversation_id END AS conversationId,r.runtime_scope AS scope,r.delivery_json AS deliveryJson,r.agent_submission_id AS submissionId,r.status,json_array_length(r.rejected_calls) AS invalid,r.profile_json AS profile`;
+ r.user_prompt AS prompt,CASE WHEN r.runtime_scope='project' THEN (SELECT conversation_id FROM isolated_runtimes WHERE project_id=p.id) ELSE p.agent_conversation_id END AS conversationId,r.runtime_scope AS scope,r.manual,r.delivery_json AS deliveryJson,r.agent_submission_id AS submissionId,r.status,json_array_length(r.rejected_calls) AS invalid,r.profile_json AS profile`;
 type Input = {
   requestId: string;
   baseId: string | null;
@@ -89,6 +90,7 @@ type Input = {
   model: ModelId;
   prompt: string;
   enqueue?: boolean;
+  followLatest?: boolean;
   uploads?: Upload[];
   outputMode?: unknown;
   timeZone?: unknown;
@@ -216,17 +218,40 @@ export class Store {
     );
     return this.project(visitor, id);
   }
+  runHistory(visitor: string, id: string, before = '') {
+    this.project(visitor, id);
+    const condition = before
+      ? ' AND (r.created_at,r.rowid)<(SELECT created_at,rowid FROM runs WHERE project_id=? AND id=?)'
+      : '';
+    const rows = this.rows<RawRun>(
+      `SELECT ${runCols} FROM runs r LEFT JOIN versions v ON v.run_id=r.id
+      WHERE r.project_id=?${condition} ORDER BY r.created_at DESC,r.rowid DESC LIMIT 33`,
+      id,
+      ...(before ? [id, before] : []),
+    );
+    const more = rows.length > 32;
+    if (more) rows.pop();
+    return { items: rows.map(fromRow).reverse(), next: more ? rows.at(-1)!.id : null };
+  }
+  versionHistory(visitor: string, id: string, before = '') {
+    this.project(visitor, id);
+    const condition = before
+      ? ' AND v.version_no<(SELECT version_no FROM versions WHERE project_id=? AND id=?)'
+      : '';
+    const rows = this.rows<Version>(
+      `SELECT ${versionCols} FROM versions v JOIN runs r ON r.id=v.run_id
+      WHERE v.project_id=?${condition} ORDER BY v.version_no DESC LIMIT 33`,
+      id,
+      ...(before ? [id, before] : []),
+    );
+    const more = rows.length > 32;
+    if (more) rows.pop();
+    return { items: rows, next: more ? rows.at(-1)!.id : null };
+  }
   detail(visitor: string, id: string): ProjectDetail {
     const project = this.project(visitor, id);
-    const runs = this.rows<RawRun>(
-      `SELECT ${runCols} FROM runs r LEFT JOIN versions v ON v.run_id=r.id
-      WHERE r.project_id=? ORDER BY r.created_at,r.rowid`,
-      id,
-    ).map(fromRow);
-    const versions = this.rows<Version>(
-      `SELECT ${versionCols} FROM versions v JOIN runs r ON r.id=v.run_id WHERE v.project_id=? ORDER BY v.version_no DESC`,
-      id,
-    );
+    const runs = this.runHistory(visitor, id),
+      versions = this.versionHistory(visitor, id);
     const activeId =
       this.one<{ id: string }>('SELECT id FROM runs WHERE project_id=? AND drained=0 AND waiting=0', id)
         ?.id ?? null;
@@ -234,8 +259,10 @@ export class Store {
     const model = project.modelChoice === 'default' ? prefs.defaultModel : project.modelChoice;
     return {
       project,
-      versions,
-      runs,
+      versions: versions.items,
+      runs: runs.items,
+      olderRuns: runs.next,
+      olderVersions: versions.next,
       activeId,
       nextScheduledAt:
         this.one<{ next: number | null }>(
@@ -257,6 +284,7 @@ export class Store {
   version(visitor: string, id: string): VersionDetail {
     const v = this.one<
       Version & {
+        projectKey: string;
         html: string;
         css: string;
         js: string;
@@ -265,18 +293,18 @@ export class Store {
         rev: number;
       }
     >(
-      `SELECT ${versionCols},v.html,v.css,v.js,v.source_json,s.state_json,s.rev
+      `SELECT ${versionCols},p.id AS projectKey,v.html,v.css,v.js,v.source_json,s.state_json,s.rev
       FROM versions v JOIN projects p ON p.id=v.project_id JOIN runs r ON r.id=v.run_id JOIN preview_state s ON s.version_id=v.id
       WHERE v.id=? AND p.visitor_id=?`,
       id,
       visitor,
     );
     if (!v) throw new PublicError(404, '找不到此版本。');
-    const { html, css, js, source_json, state_json, rev, ...version } = v;
+    const { html, css, js, source_json, state_json, rev, projectKey, ...version } = v;
     const a = { title: v.title, summary: v.summary, html, css, js };
     return {
       version,
-      artifact: { ...a, source: source_json ? JSON.parse(source_json) : sourceOf(a) },
+      artifact: { ...a, source: source_json ? JSON.parse(source_json) : versionSource(a, projectKey) },
       state: { value: JSON.parse(state_json), rev },
     };
   }
@@ -305,6 +333,15 @@ export class Store {
         return previous.id;
       }
       if (p.currentId !== versionId) throw new PublicError(409, '已有新版本，请在当前版本重新编辑。');
+      if (JSON.stringify(edits) === JSON.stringify(sourceOf(old.artifact).edits)) return versionId;
+      if (
+        this.count(
+          'SELECT COUNT(*) n FROM runs r JOIN projects p ON p.id=r.project_id WHERE p.visitor_id=? AND r.manual=1 AND r.created_at>=?',
+          owner,
+          dayStart(),
+        ) >= 64
+      )
+        throw new PublicError(429, '今日已保存 64 个手动版本，请明天继续。');
       if (this.one('SELECT 1 FROM runs WHERE project_id=? AND drained=0', p.id))
         throw new PublicError(409, '请等当前会话队列结束后保存编辑。');
       const id = randomUUID(),
@@ -386,7 +423,7 @@ export class Store {
         return old.id;
       }
       const occupied = !!this.one('SELECT 1 FROM runs WHERE project_id=? AND drained=0', projectId);
-      if (p.currentId !== input.baseId && !input.enqueue)
+      if (p.currentId !== input.baseId && !(input.enqueue && (occupied || input.followLatest)))
         throw new PublicError(409, '项目已有更新，请先刷新。');
       if (occupied && !input.enqueue) throw new PublicError(409, '项目正在生成，请稍候。');
       if (this.count('SELECT COUNT(*) n FROM runs WHERE drained=0') >= 10)
@@ -471,6 +508,14 @@ export class Store {
       id,
       projectId,
     );
+  }
+  firstResponse(id: string) {
+    this.exec(
+      'UPDATE runs SET first_response_at=?,revision=revision+1 WHERE id=? AND first_response_at IS NULL',
+      now(),
+      id,
+    );
+    this.events.emit(id);
   }
   startRun(id: string) {
     this.transaction(() => {
@@ -726,7 +771,8 @@ export class Store {
         'SELECT COALESCE(MAX(version_no),0)+1 n FROM versions WHERE project_id=?',
         r.projectId,
       );
-      const requirements = [...(this.base(r)?.requirements ?? []), r.prompt].slice(-8);
+      const prior = this.base(r)?.requirements ?? [];
+      const requirements = r.manual ? prior : [...prior, r.prompt].slice(-8);
       this.exec(
         `INSERT INTO versions(id,project_id,run_id,version_no,parent_version_id,source_hash,title,html,css,js,requirements_json,created_at,source_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         id,
@@ -741,7 +787,7 @@ export class Store {
         a.js,
         JSON.stringify(requirements),
         at,
-        JSON.stringify(sourceOf(a)),
+        JSON.stringify(versionSource(a, r.projectId)),
       );
       const initial = r.baseId
         ? this.one<{ state_json: string }>(
@@ -843,7 +889,7 @@ export class Store {
   private recentMessages(project: string, exclude: string) {
     return this.db
       .prepare(
-        "SELECT user_prompt AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
+        "SELECT user_prompt AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND manual=0 AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
       )
       .iterate(project, exclude) as Iterable<{ user: string; assistant: string }>;
   }

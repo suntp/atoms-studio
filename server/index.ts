@@ -172,6 +172,12 @@ app.post('/api/projects', (req, res) => {
     );
 });
 app.get('/api/projects/:id', (req, res) => res.json(db.detail(visitor(req, res), req.params.id)));
+app.get('/api/projects/:id/turns', (req, res) =>
+  res.json(db.runHistory(visitor(req, res), req.params.id, String(req.query.before ?? ''))),
+);
+app.get('/api/projects/:id/versions', (req, res) =>
+  res.json(db.versionHistory(visitor(req, res), req.params.id, String(req.query.before ?? ''))),
+);
 app.post('/api/projects/:id/runs', (req, res) => {
   const v = visitor(req, res),
     b = req.body ?? {};
@@ -188,6 +194,7 @@ app.post('/api/projects/:id/runs', (req, res) => {
     prompt,
     uploads: b.uploads,
     enqueue: b.enqueue === true,
+    followLatest: b.followLatest === true,
     outputMode: b.outputMode,
     timeZone: b.timeZone,
   });

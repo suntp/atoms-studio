@@ -30,8 +30,7 @@ function office(bytes: Uint8Array, ext: string) {
       if (doc.querySelector('parsererror') || doc.doctype) throw new Error('文档 XML 无效。');
       return doc;
     };
-  const elements = (e: Document | Element, tag: string) =>
-    Array.from(e.getElementsByTagNameNS('*', tag));
+  const elements = (e: Document | Element, tag: string) => Array.from(e.getElementsByTagNameNS('*', tag));
   const names = Object.keys(files).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (!names.length) throw new Error('文件中没有可识别的 Office 正文。');
   if (ext === 'xlsx') {
@@ -103,15 +102,17 @@ async function imageUpload(file: File): Promise<Upload> {
 export async function parseAttachment(file: File): Promise<Upload[]> {
   if (!file.size || file.size > 10_000_000) throw new Error('请选择 10 MB 以内的非空文件。');
   const ext = file.name.split('.').at(-1)?.toLowerCase() ?? '';
-  if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) return [await imageUpload(file)];
+  if (
+    /^image\/(?:png|jpeg|webp|gif|avif|bmp)$/.test(file.type) ||
+    ['png', 'jpg', 'jpeg', 'webp'].includes(ext)
+  )
+    return [await imageUpload(file)];
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (['docx', 'pptx', 'xlsx'].includes(ext))
     return [{ name: file.name, text: bounded(office(bytes, ext)) }];
   if (ext === 'pdf') {
     const pdf = await import('pdfjs-dist');
-    pdf.GlobalWorkerOptions.workerSrc = (
-      await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-    ).default;
+    pdf.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
     const task = pdf.getDocument({ data: bytes, useSystemFonts: true });
     const doc = await task.promise;
     try {
@@ -143,8 +144,7 @@ export async function parseAttachment(file: File): Promise<Upload[]> {
         {
           name: file.name,
           text: bounded(
-            pages.join('\n\n') +
-              (doc.numPages > pages.length ? '\n[节选前 ' + pages.length + ' 页]' : ''),
+            pages.join('\n\n') + (doc.numPages > pages.length ? '\n[节选前 ' + pages.length + ' 页]' : ''),
           ),
         },
         ...images,

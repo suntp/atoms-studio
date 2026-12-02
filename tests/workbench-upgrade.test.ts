@@ -148,3 +148,20 @@ test('installed skills are isolated, frozen at admission and counted by the firs
   assert.equal(db.workspace.preferences(owner).skills, undefined);
   assert.equal(db.workspace.preferences(other).skills, undefined);
 });
+
+test('a marketplace manifest can explicitly declare skills relative to its repository root', async (t) => {
+  const { remoteDocs } = await import('../server/market.ts');
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/.claude-plugin/marketplace.json'))
+      return Response.json({ plugins: [{ name: 'writing', source: './', skills: ['./skills/voice'] }] });
+    if (url.endsWith('/skills/voice/SKILL.md')) return new Response('Use plain language.');
+    return new Response('', { status: 404 });
+  };
+  const docs = await remoteDocs('unit-fixture/root-market', 'writing');
+  assert.equal(docs[0].instructions, 'Use plain language.');
+});

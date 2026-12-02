@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
-import { api, errorText, shortDate } from './api.ts';
+import { api, ApiError, errorText, shortDate } from './api.ts';
 import { SourceExplorer } from './SourceExplorer.tsx';
 import { RunTiming } from './RunTiming.tsx';
 import { Answer, Sources } from './Answer.tsx';
@@ -49,6 +49,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     [audit, setAudit] = useState<UiAudit | null>(null),
     [showAudit, setShowAudit] = useState(false);
   const refreshing = useRef(false),
+    refreshAgain = useRef(false),
     followOutput = useRef(true);
   const [detail, setDetail] = useState<ProjectDetail | null>(null),
     [error, setError] = useState(''),
@@ -75,7 +76,9 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     head = useRef<string | null>(null),
     choiceChanged = useRef(false),
     alive = useRef(true);
-  const request = useRef<{ signature: string; id: string } | null>(null);
+  const request = useRef<{ signature: string; id: string; base: string | null; enqueue: boolean } | null>(
+    null,
+  );
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -84,13 +87,33 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     };
   }, []);
   const refresh = useCallback(async () => {
-    if (refreshing.current) return;
+    if (refreshing.current) {
+      refreshAgain.current = true;
+      return;
+    }
     refreshing.current = true;
     const order = ++requestOrder.current;
     try {
       const result = await api<ProjectDetail>('/projects/' + id);
       if (!alive.current || order !== requestOrder.current) return;
-      setDetail(result);
+      setDetail((previous) => {
+        if (!previous) return result;
+        const first = result.runs[0],
+          last = result.versions.at(-1);
+        const runIndex = first ? previous.runs.findIndex((r) => r.id === first.id) : -1,
+          versionIndex = last ? previous.versions.findIndex((v) => v.id === last.id) : -1;
+        return {
+          ...result,
+          ...(runIndex >= 0 && {
+            runs: [...previous.runs.slice(0, runIndex), ...result.runs],
+            olderRuns: previous.olderRuns,
+          }),
+          ...(versionIndex >= 0 && {
+            versions: [...result.versions, ...previous.versions.slice(versionIndex + 1)],
+            olderVersions: previous.olderVersions,
+          }),
+        };
+      });
       setNetwork('');
       onTitle(result.project.title);
       if (!choiceChanged.current) setChoice(result.project.modelChoice);
@@ -109,6 +132,10 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       if (alive.current && order === requestOrder.current) setNetwork(errorText(e));
     } finally {
       refreshing.current = false;
+      if (refreshAgain.current && alive.current) {
+        refreshAgain.current = false;
+        void refresh();
+      }
     }
   }, [id, onTitle, refreshList]);
   useEffect(() => {
@@ -238,16 +265,22 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       await preview.current?.flush();
       const prompt = suggested || draft.trim() || '请分析这些附件。',
         baseVersionId = detail.project.currentId,
-        signature = JSON.stringify([prompt, choice, baseVersionId, files, outputMode]);
+        signature = JSON.stringify([prompt, choice, files, outputMode]);
       if (request.current?.signature !== signature)
-        request.current = { signature, id: crypto.randomUUID() };
+        request.current = {
+          signature,
+          id: crypto.randomUUID(),
+          base: baseVersionId,
+          enqueue: !!detail.activeId,
+        };
       await api('/projects/' + id + '/runs', 'POST', {
         prompt,
         modelChoice: choice,
-        baseVersionId,
+        baseVersionId: request.current.base,
         clientRequestId: request.current.id,
         outputMode,
-        enqueue: !!detail.activeId,
+        enqueue: true,
+        followLatest: request.current.enqueue,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         uploads: files,
       });
@@ -259,10 +292,34 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       wasActive.current = true;
       await refresh();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) request.current = null;
       setError(errorText(e));
       await refresh();
     } finally {
       if (alive.current) setPosting(false);
+    }
+  }
+  async function moreHistory(kind: 'turns' | 'versions') {
+    const before = kind === 'turns' ? detail?.olderRuns : detail?.olderVersions;
+    if (!before) return;
+    const path = '/projects/' + id + '/' + kind + '?before=' + encodeURIComponent(before);
+    try {
+      if (kind === 'turns') {
+        const page = await api<{ items: Run[]; next: string | null }>(path);
+        followOutput.current = false;
+        setDetail((d) =>
+          d?.olderRuns === before ? { ...d, runs: [...page.items, ...d.runs], olderRuns: page.next } : d,
+        );
+      } else {
+        const page = await api<{ items: ProjectDetail['versions']; next: string | null }>(path);
+        setDetail((d) =>
+          d?.olderVersions === before
+            ? { ...d, versions: [...d.versions, ...page.items], olderVersions: page.next }
+            : d,
+        );
+      }
+    } catch (e) {
+      setError(errorText(e));
     }
   }
   async function chooseVersion(key: string | null) {
@@ -330,6 +387,11 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
               <h3>写下第一条需求</h3>
               <p>从你想解决的问题开始。</p>
             </div>
+          )}
+          {detail?.olderRuns && (
+            <button className="current-link" onClick={() => void moreHistory('turns')}>
+              加载更早的对话
+            </button>
           )}
           {detail?.runs.map((run) => (
             <article className="chat-turn" key={run.id}>
@@ -557,6 +619,9 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                 {selected === v.id && <Check size={15} />}
               </button>
             ))}
+            {detail?.olderVersions && (
+              <button onClick={() => void moreHistory('versions')}>加载更早的版本</button>
+            )}
           </div>
         )}
         {version && (

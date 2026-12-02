@@ -83,6 +83,7 @@ function safePath(path: unknown) {
 type Location = { repo: string; ref: string; dir: string };
 function location(source: unknown, repo: string): Location | null {
   if (typeof source === 'string') {
+    if (source === '.' || source === './') return { repo, ref: 'HEAD', dir: '' };
     const dir = safePath(source);
     return dir ? { repo, ref: 'HEAD', dir } : null;
   }
