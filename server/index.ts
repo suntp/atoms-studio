@@ -6,6 +6,7 @@ import { catalog, config, PublicError, resolveModel } from './config.ts';
 import { createWorker } from './agent.ts';
 import { Store } from './store.ts';
 import { marketRepo, catalogEntries, remoteDocs } from './market.ts';
+import { registerMobile } from './mobile-routes.ts';
 import { startScheduler } from './scheduler.ts';
 import { runTerminal } from './terminal.ts';
 import { terminal } from '../shared/types.ts';
@@ -77,6 +78,7 @@ function textField(value: unknown, max: number, label: string) {
     throw new PublicError(400, `${label}需要 1–${max} 个字符。`);
   return value.trim();
 }
+registerMobile(app, db, visitor, worker.wake);
 app.get('/api/models', (_req, res) => res.json(catalog()));
 app.get('/api/bootstrap', (req, res) => {
   const owner = visitor(req, res),
@@ -304,7 +306,7 @@ if (dev) {
   if (!existsSync(resolve(dist, 'index.html')))
     throw new Error('Run npm run build before starting the production server.');
   app.use(express.static(dist, { index: false }));
-  app.get(['/', '/project/:id'], (_req, res) => res.sendFile(resolve(dist, 'index.html')));
+  app.get(['/', '/project/:id', '/connect/:id'], (_req, res) => res.sendFile(resolve(dist, 'index.html')));
 }
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const status =

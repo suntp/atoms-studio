@@ -152,7 +152,7 @@ export function ContextGauge({
       >
         <span
           className="ctx-ring"
-          style={{ background: 'conic-gradient(#475bd4 ' + (percent?.pct ?? 0) + '%,#dfe3ec 0)' }}
+          style={{ background: 'conic-gradient(var(--accent-fill) ' + (percent?.pct ?? 0) + '%,var(--line) 0)' }}
         />
         {used === undefined ? '…' : (draft.state === 'ready' ? '' : '≈') + tokenLabel(used)} /{' '}
         {tokenLabel(limit)}

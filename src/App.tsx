@@ -27,6 +27,7 @@ import {
   type Upload,
 } from '../shared/workbench.ts';
 import { Home, ProjectList } from './Home.tsx';
+import { AppearancePicker } from './AppearancePicker.tsx';
 import { Workspace } from './Workspace.tsx';
 
 const readRoute = () =>
@@ -275,11 +276,7 @@ export default function App() {
       <main className="main">
         <header className="topbar">
           <div className="crumb">
-            <button
-              className="icon-button menu-open"
-              aria-label="打开侧栏"
-              onClick={() => setDrawer(true)}
-            >
+            <button className="icon-button menu-open" aria-label="打开侧栏" onClick={() => setDrawer(true)}>
               <Menu size={19} />
             </button>
             <Shapes size={16} />
@@ -287,10 +284,13 @@ export default function App() {
             <ChevronRight size={13} />
             <strong>{heading || '应用项目'}</strong>
           </div>
-          <span className="service">
-            <i className={catalog.available.length ? 'live-dot' : 'offline-dot'} />
-            {catalog.available.length ? `${catalog.available.length} 个模型可用` : '模型未连接'}
-          </span>
+          <div className="workbench-actions">
+            <AppearancePicker />
+            <span className="service">
+              <i className={catalog.available.length ? 'live-dot' : 'offline-dot'} />
+              {catalog.available.length ? `${catalog.available.length} 个模型可用` : '模型未连接'}
+            </span>
+          </div>
         </header>
         {connection !== 'ready' && (
           <div className="connection-line" role="status">

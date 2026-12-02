@@ -20,6 +20,7 @@ import {
 import type { Catalog, ModelChoice, ProjectDetail, Run, VersionDetail } from '../shared/types.ts';
 import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, ApiError, errorText, shortDate } from './api.ts';
+import { MobilePairing } from './MobilePairing.tsx';
 import { RunTiming } from './RunTiming.tsx';
 import { Answer, Sources } from './Answer.tsx';
 import { ProjectTools } from './ProjectTools.tsx';
@@ -361,6 +362,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             <Sparkles size={15} />
           </span>
           <h2>构建对话</h2>
+          <MobilePairing project={id} version={selected} onActivity={refresh} />
           {(prefs.installed.includes('files') || prefs.installed.includes('terminal')) && (
             <button className="chat-tools" aria-label="项目工具" onClick={() => setToolsOpen(true)}>
               <Wrench size={15} />

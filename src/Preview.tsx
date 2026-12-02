@@ -21,12 +21,13 @@ function frameDocument(v: VersionDetail) {
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
   const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`;
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#202333}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">const installVisualLayer = ${visualLayer};
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#202333}button,input,select,textarea{font:inherit}button{cursor:pointer}</style></head><body><div id="app"></div><script type="application/json" id="atoms-artifact">${data}</script><script nonce="${nonce}">const installVisualLayer = ${visualLayer};
 const installFrameEditor = ${frameEditor};
 ${runtime}</script></body></html>`;
 }
 export type PreviewControl = { flush: () => Promise<void>; inspect: () => void };
 type Props = {
+  onReady?: () => void;
   inspection: boolean;
   busy: boolean;
   onSaved: () => Promise<void>;
@@ -37,7 +38,7 @@ type Props = {
   onError: (s: string) => void;
 };
 export const Preview = forwardRef<PreviewControl, Props>(function Preview(
-  { data, historical, onStatus, onError, inspection, onAudit, busy, onSaved },
+  { data, historical, onStatus, onError, inspection, onAudit, busy, onSaved, onReady },
   ref,
 ) {
   const initial = data.artifact.source?.edits ?? [];
@@ -98,8 +99,8 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
   }
   const holder = useRef<HTMLDivElement>(null),
     flush = useRef<() => Promise<void>>(() => Promise.resolve());
-  const callbacks = useRef({ onStatus, onError, inspection, onAudit });
-  callbacks.current = { onStatus, onError, inspection, onAudit };
+  const callbacks = useRef({ onStatus, onError, inspection, onAudit, onReady });
+  callbacks.current = { onStatus, onError, inspection, onAudit, onReady };
   const inspect = useRef<() => void>(() => {});
   useImperativeHandle(ref, () => ({ flush: () => flush.current(), inspect: () => inspect.current() }), []);
   useEffect(() => {
@@ -170,6 +171,7 @@ export const Preview = forwardRef<PreviewControl, Props>(function Preview(
         return;
       }
       if (m.type === 'booted') {
+        callbacks.current.onReady?.();
         channel.port1.postMessage({ type: 'edit-mode', mode: modeRef.current });
         inspect.current();
         return;

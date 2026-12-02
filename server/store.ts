@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
+import { MobileAccess } from './mobile.ts';
 import { WorkspaceData, uploadsOf } from './workspace-data.ts';
 import { countText } from './tokens.ts';
 import { envelopeBody, historyBudget, projectContext, type NextContext } from '../shared/context.ts';
@@ -18,7 +19,7 @@ import type {
   ContextMeter,
 } from '../shared/workbench.ts';
 import { defaultPreferences } from '../shared/workbench.ts';
-import { config, prices, PublicError } from './config.ts';
+import { config, prices, PublicError, resolveModel } from './config.ts';
 import { sourceOf, versionSource, withVisualEdits } from './source-project.ts';
 import { validEdits } from '../shared/visual.ts';
 import { artifactHash, stateJson } from './validation.ts';
@@ -100,6 +101,7 @@ type UsageCounts = { input: number; output: number; cacheRead: number; cacheWrit
 export class Store {
   private db: DatabaseSync;
   readonly workspace: WorkspaceData;
+  readonly mobile: MobileAccess;
   private readonly meterCache = new Map<
     string,
     { key: string; window: number; plan: Omit<NextContext, 'setup'> }
@@ -109,6 +111,7 @@ export class Store {
     if (!path) mkdirSync(config.directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path ?? join(config.directory, 'atoms.sqlite'));
     this.workspace = new WorkspaceData(this.db);
+    this.mobile = new MobileAccess(this.db);
     this.events.setMaxListeners(0);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
     if (!this.one<{ user_version: number }>('PRAGMA user_version')?.user_version) {
@@ -133,6 +136,12 @@ export class Store {
       this.transaction(() => {
         this.db.exec(readFileSync(new URL('./migrate-v4.sql', import.meta.url), 'utf8'));
         this.db.exec('PRAGMA user_version=4');
+      });
+    }
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 4) {
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v5.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=5');
       });
     }
   }
@@ -394,6 +403,25 @@ export class Store {
       throw new PublicError(409, '此版本或数据已更新。请重新载入预览后再试。');
     }
     return { value, rev: expectedRev + 1 };
+  }
+  admitProjectMessage(
+    owner: string,
+    project: string,
+    input: { requestId: string; baseId: string | null; prompt: string; timeZone: unknown },
+  ) {
+    const p = this.project(owner, project);
+    // A lost response can be retried after the desktop has changed the project's model.
+    const prior = this.one<{ choice: ModelChoice; model: ModelId }>(
+      'SELECT requested_choice AS choice,resolved_model AS model FROM runs WHERE project_id=? AND client_request_id=?',
+      project,
+      input.requestId,
+    );
+    const choice = prior?.choice ?? p.modelChoice,
+      model = prior?.model ?? resolveModel(choice, this.workspace.preferences(owner).defaultModel);
+    return {
+      runId: this.admit(owner, project, { ...input, choice, model, enqueue: true, followLatest: true }),
+      fresh: !prior,
+    };
   }
   admit(visitor: string, projectId: string, input: Input) {
     return this.transaction(() => {
