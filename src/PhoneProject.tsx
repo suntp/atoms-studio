@@ -19,7 +19,7 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
     [note, setNote] = useState(''),
     [picking, setPicking] = useState(false),
     [picked, setPicked] = useState<{ element: PickedElement; state: StateSnapshot } | null>(null),
-    [action, setAction] = useState<RevisionInput['action']>('inspect'),
+    [action, setAction] = useState<RevisionInput['action']>('auto'),
     [expectedText, setExpected] = useState(''),
     [busy, setBusy] = useState(false),
     [booted, setBooted] = useState(false),
@@ -199,6 +199,7 @@ function PhonePreview({ id, status, reload }: { id: string; status: Active; relo
               <label>
                 复测动作
                 <select value={action} onChange={(e) => setAction(e.target.value as RevisionInput['action'])}>
+                  <option value="auto">由验收 Agent 根据备注选择</option>
                   <option value="inspect">检查元素的文字、样式和布局</option>
                   <option value="click">点按目标，再检查页面变化</option>
                 </select>

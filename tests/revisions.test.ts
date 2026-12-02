@@ -110,6 +110,14 @@ test('an unsupported pass cannot overrule missing expected text, unchanged obser
   const candidate = { ...old, after: { ...view, text: '确定' } };
   assert.equal(verifiedResult(pick, { original: old, candidate }, 'pass').result, 'fail');
   assert.equal(
+    verifiedResult(
+      { ...pick, action: 'auto', expectedText: '' },
+      { original: old, candidate, action: 'click' },
+      'pass',
+    ).result,
+    'fail',
+  );
+  assert.equal(
     verifiedResult({ ...pick, expectedText: '' }, { original: old, candidate: old }, 'pass').result,
     'inconclusive',
   );

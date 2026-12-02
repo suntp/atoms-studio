@@ -63,7 +63,7 @@ function validated(body: PhoneFeedback): RevisionInput {
     !/^[a-z][a-z0-9-]{0,29}$/.test(p.tag) ||
     typeof p.text !== 'string' ||
     p.text.length > 160 ||
-    (body.action !== 'inspect' && body.action !== 'click') ||
+    (body.action !== 'auto' && body.action !== 'inspect' && body.action !== 'click') ||
     typeof body.expectedText !== 'string' ||
     body.expectedText.length > 160 ||
     body.state === undefined ||

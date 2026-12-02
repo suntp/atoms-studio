@@ -2,7 +2,7 @@ import type { Json, RunStatus, Trace } from './types.ts';
 export type PickedElement = { selector: string; tag: string; text: string };
 export type RevisionInput = {
   element: PickedElement;
-  action: 'inspect' | 'click';
+  action: 'auto' | 'inspect' | 'click';
   expectedText: string;
   state: Json;
 };
@@ -51,4 +51,4 @@ export type Replay = {
   clicked: boolean;
   errors: number;
 };
-export type ReplayPair = { original: Replay; candidate: Replay };
+export type ReplayPair = { original: Replay; candidate: Replay; action?: 'inspect' | 'click' };
