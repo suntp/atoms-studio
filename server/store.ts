@@ -17,7 +17,7 @@ import type {
   Upload,
   ContextMeter,
 } from '../shared/workbench.ts';
-import { defaultPreferences, maxWindow } from '../shared/workbench.ts';
+import { defaultPreferences } from '../shared/workbench.ts';
 import { config, prices, PublicError } from './config.ts';
 import { artifactHash, stateJson } from './validation.ts';
 import type {
@@ -95,7 +95,10 @@ type UsageCounts = { input: number; output: number; cacheRead: number; cacheWrit
 export class Store {
   private db: DatabaseSync;
   readonly workspace: WorkspaceData;
-  private readonly meterCache = new Map<string, { key: string; plan: Omit<NextContext, 'setup'> }>();
+  private readonly meterCache = new Map<
+    string,
+    { key: string; window: number; plan: Omit<NextContext, 'setup'> }
+  >();
   readonly events = new EventEmitter();
   constructor(path?: string) {
     if (!path) mkdirSync(config.directory, { recursive: true, mode: 0o700 });
@@ -361,12 +364,7 @@ export class Store {
         JSON.stringify(newDelivery(input.outputMode ?? 'auto', input.timeZone ?? 'UTC', at)),
         id,
       );
-      this.exec(
-        'UPDATE projects SET updated_at=?,model_choice=? WHERE id=?',
-        at,
-        input.choice,
-        projectId,
-      );
+      this.exec('UPDATE projects SET updated_at=?,model_choice=? WHERE id=?', at, input.choice, projectId);
       return id;
     });
   }
@@ -479,8 +477,7 @@ export class Store {
     phase?: { purpose: string; label: string; output: number; meterInput?: number },
   ) {
     this.transaction(() => {
-      if (r.status === 'succeeded' || r.status === 'failed')
-        throw new PublicError(409, '该次运行已结束。');
+      if (r.status === 'succeeded' || r.status === 'failed') throw new PublicError(409, '该次运行已结束。');
       const n = this.count('SELECT COUNT(*) n FROM run_attempts WHERE run_id=?', r.id);
       if (n >= config.maxCalls) throw new PublicError(429, '已达到本轮模型调用上限。');
       const retry =
@@ -500,9 +497,7 @@ export class Store {
           Math.max(
             rate.input,
             rate.cacheWrite,
-            ...(rate.tiers ?? [])
-              .filter((t) => inputTokens > t.inputTokensAbove)
-              .map((t) => t.cacheWrite),
+            ...(rate.tiers ?? []).filter((t) => inputTokens > t.inputTokensAbove).map((t) => t.cacheWrite),
           ) *
             (inputTokens + 128) +
             Math.max(
@@ -588,10 +583,7 @@ export class Store {
   }
   rejected(r: Work, callId: string, why: string[]) {
     return this.transaction(() => {
-      const row = this.one<{ calls: string }>(
-        'SELECT rejected_calls AS calls FROM runs WHERE id=?',
-        r.id,
-      )!;
+      const row = this.one<{ calls: string }>('SELECT rejected_calls AS calls FROM runs WHERE id=?', r.id)!;
       const calls = JSON.parse(row.calls) as string[];
       const seen = calls.indexOf(callId);
       if (seen !== -1) return seen + 1;
@@ -604,13 +596,7 @@ export class Store {
   }
   stage(r: Work, a: Artifact) {
     const hash = artifactHash(a);
-    this.exec(
-      'INSERT OR IGNORE INTO run_candidates VALUES(?,?,?,?)',
-      r.id,
-      hash,
-      JSON.stringify(a),
-      now(),
-    );
+    this.exec('INSERT OR IGNORE INTO run_candidates VALUES(?,?,?,?)', r.id, hash, JSON.stringify(a), now());
     this.trace(r.id, 'valid', '源码检查通过', 'validating');
     return hash;
   }
@@ -744,11 +730,11 @@ export class Store {
     return JSON.parse(this.one<{ v: string }>('SELECT uploads_json AS v FROM runs WHERE id=?', id)!.v);
   }
   private recentMessages(project: string, exclude: string) {
-    return this.rows<{ user: string; assistant: string }>(
-      "SELECT user_prompt AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
-      project,
-      exclude,
-    );
+    return this.db
+      .prepare(
+        "SELECT user_prompt AS user,COALESCE(report_body,assistant_summary) || CASE WHEN question_json IS NOT NULL THEN ' ' || json_extract(question_json,'$.options') ELSE '' END AS assistant FROM runs WHERE project_id=? AND id<>? AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 80",
+      )
+      .iterate(project, exclude) as Iterable<{ user: string; assistant: string }>;
   }
   memory(project: string, exclude: string, limit: number) {
     const result: { user: string; assistant: string }[] = [];
@@ -792,7 +778,7 @@ export class Store {
     );
     return JSON.stringify({ ...body, recentConversation: this.memory(project, exclude, available) });
   }
-  private nextProjectContext(project: string): Omit<NextContext, 'setup'> {
+  private nextProjectContext(project: string, window: number): Omit<NextContext, 'setup'> {
     const head = this.one<{ base: string | null; completed: string | null }>(
       "SELECT current_version_id AS base,(SELECT id FROM runs WHERE project_id=p.id AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 1) AS completed FROM projects p WHERE p.id=?",
       project,
@@ -800,19 +786,20 @@ export class Store {
     const base = head?.base ?? null,
       key = JSON.stringify([base, head?.completed]);
     const cached = this.meterCache.get(project);
-    if (cached?.key === key) return cached.plan;
+    if (cached?.key === key && cached.window >= window) return cached.plan;
     const size = countText(JSON.stringify(envelopeBody(this.envelopeBase(project, base), '', [])));
     const recentTurns: number[] = [];
+    const budget = historyBudget(window, size, 0);
     let retained = 0;
     for (const row of this.recentMessages(project, '')) {
       const n = countText(JSON.stringify(row));
       retained += n;
-      if (retained > historyBudget(maxWindow, size, 0)) break;
+      if (retained > budget) break;
       recentTurns.push(n);
     }
     const plan = { project: Math.max(0, size - emptyBodyTokens), emptyBodyTokens: size, recentTurns };
     if (this.meterCache.size >= 128) this.meterCache.delete(this.meterCache.keys().next().value!);
-    this.meterCache.set(project, { key, plan });
+    this.meterCache.set(project, { key, window, plan });
     return plan;
   }
   contextMeter(project: string | null, prefs: Preferences, model: ModelId): ContextMeter {
@@ -857,7 +844,10 @@ export class Store {
           latest.id,
         )!.prompt;
         const files = this.uploads(latest.id),
-          plan = { setup: routingSetups(frozen.installed), ...this.nextProjectContext(project) };
+          plan = {
+            setup: routingSetups(frozen.installed),
+            ...this.nextProjectContext(project, frozen.context),
+          };
         const used = projectContext(plan, latest.model, frozen.context, {
           text: draftTextTokens(
             prompt,
@@ -877,7 +867,9 @@ export class Store {
     }
     const next = {
       setup: routingSetups(prefs.installed),
-      ...(project ? this.nextProjectContext(project) : { project: 0, emptyBodyTokens, recentTurns: [] }),
+      ...(project
+        ? this.nextProjectContext(project, Math.max(...Object.values(prefs.models).map((m) => m.context)))
+        : { project: 0, emptyBodyTokens, recentTurns: [] }),
     };
     return { ...actual, next, max, used: projectContext(next, model, max).used, estimated: true };
   }

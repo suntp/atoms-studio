@@ -33,12 +33,32 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
     first = db.contextMeter(p.id, prefs, prefs.defaultModel);
   assert.deepEqual(first, home);
   const noop = () => {};
-  const html = renderToStaticMarkup(createElement(Home, {
-    initialContext: home, projects: [], prefs, files: [], setFiles: noop, catalog: {defaultId: input.model,available:[input.model]},
-    choice:'default',setChoice:noop,outputMode:'auto',setOutputMode:noop,prompt:'',setPrompt:noop,
-    busy:false,open:noop,submit:noop,focusTick:0,
-  }));
-  assert.ok(html.match(/aria-label="会话上下文"[^]*?<\/button>/)?.[0].includes(tokenLabel(home.used) + ' / 400K'));
+  const renderGauge = (draft: string) => {
+    const html = renderToStaticMarkup(
+      createElement(Home, {
+        initialContext: home,
+        projects: [],
+        prefs,
+        files: [],
+        setFiles: noop,
+        catalog: { defaultId: input.model, available: [input.model] },
+        choice: 'default',
+        setChoice: noop,
+        outputMode: 'auto',
+        setOutputMode: noop,
+        prompt: draft,
+        setPrompt: noop,
+        busy: false,
+        open: noop,
+        submit: noop,
+        focusTick: 0,
+      }),
+    );
+    return html.match(/aria-label="会话上下文"[^]*?<\/button>/)?.[0] ?? '';
+  };
+  assert.ok(renderGauge('').includes(tokenLabel(home.used) + ' / 400K'));
+  const loading = renderGauge('本地分词器尚未就绪');
+  assert.ok(loading.includes('aria-busy="true"') && loading.includes('≈' + tokenLabel(home.used)));
   assert.equal(home.lastInput, null);
   const cost = { text: draftTextTokens(prompt, []), images: 0 },
     projected = projectContext(home.next!, input.model, home.max, cost);
@@ -133,6 +153,18 @@ test('draft sizing uses text and image inputs, frozen history limits, and the cu
   const noPlugins = db.contextMeter(null, { ...prefs, installed: [] }, prefs.defaultModel);
   assert.equal(noPlugins.next!.setup[prefs.defaultModel].pluginCount, 0);
   assert.ok(noPlugins.used < meter.used);
+  const owner = db.visitor(undefined).id,
+    p = db.createProject(owner, '窗口切换');
+  const id = db.admit(owner, p.id, input);
+  db.answer(db.pending()[0], ' x'.repeat(5200));
+  db.drain(id);
+  const limited = defaultPreferences();
+  for (const policy of Object.values(limited.models)) policy.context = 8192;
+  assert.equal(db.contextMeter(p.id, limited, input.model).next!.recentTurns.length, 0);
+  limited.models['gpt-6.2-astra'].context = 32000;
+  const expanded = db.contextMeter(p.id, limited, input.model).next!;
+  assert.equal(expanded.recentTurns.length, 1);
+  assert.equal(projectContext(expanded, input.model, 8192).turns, 0);
   const code = 'const 名称 = "📚";\n'.repeat(15);
   const text = draftTextTokens(code, [{ name: '摘要.txt', text: '资料'.repeat(40) }]);
   assert.ok(text > draftTextTokens(code, []));

@@ -23,7 +23,11 @@ function useDraftCost(value: string, files: Upload[], enabled: boolean) {
   );
   const empty = !value.trim() && !files.length;
   useEffect(() => {
-    if (!enabled || empty) return;
+    if (empty) {
+      setResult(undefined);
+      return;
+    }
+    if (!enabled) return;
     const id = ++sequence.current;
     let active = true;
     const done = (cost: DraftCost | null) => {
@@ -56,8 +60,13 @@ function useDraftCost(value: string, files: Upload[], enabled: boolean) {
       clearTimeout(timer);
     };
   }, [enabled, empty, value, files]);
-  if (empty) return emptyDraft;
-  return result?.value === value && result.files === files ? result.cost : undefined;
+  if (!enabled || empty) return { cost: emptyDraft, state: 'ready' } as const;
+  if (result?.value === value && result.files === files)
+    return result.cost
+      ? ({ cost: result.cost, state: 'ready' } as const)
+      : ({ cost: emptyDraft, state: 'error' } as const);
+  const previous = result?.files === files ? result.cost : null;
+  return { cost: previous ?? emptyDraft, state: previous ? 'updating' : 'starting' } as const;
 }
 
 const phases: Record<string, string> = {
@@ -117,7 +126,7 @@ export function ContextGauge({
   }, [tip]);
   const draft = useDraftCost(value, files, !!meter?.next);
   const limit = meter?.stage ? meter.max : max;
-  const prediction = meter?.next && draft ? projectContext(meter.next, model, limit, draft) : null;
+  const prediction = meter?.next ? projectContext(meter.next, model, limit, draft.cost) : null;
   const used = meter?.next ? prediction?.used : meter?.used;
   const percent = used === undefined ? null : windowPercent(used, limit);
   return (
@@ -129,6 +138,7 @@ export function ContextGauge({
         className="ctx-button"
         aria-label="会话上下文"
         aria-expanded={tip}
+        aria-busy={draft.state === 'updating' || draft.state === 'starting'}
         onClick={() => setTip(true)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') setTip(false);
@@ -142,7 +152,8 @@ export function ContextGauge({
           className="ctx-ring"
           style={{ background: 'conic-gradient(#475bd4 ' + (percent?.pct ?? 0) + '%,#dfe3ec 0)' }}
         />
-        {used === undefined ? '…' : tokenLabel(used)} / {tokenLabel(limit)}
+        {used === undefined ? '…' : (draft.state === 'ready' ? '' : '≈') + tokenLabel(used)} /{' '}
+        {tokenLabel(limit)}
       </button>
       {tip &&
         createPortal(
@@ -154,15 +165,16 @@ export function ContextGauge({
               </span>
             )}
             {used === undefined ? (
-              draft === null ? (
-                '草稿估算暂不可用'
-              ) : (
-                '正在计算输入估算…'
-              )
+              '正在获取上下文…'
             ) : (
               <span>
                 {meter?.next
-                  ? '下次请求输入估算'
+                  ? {
+                      ready: '下次请求输入估算',
+                      updating: '上次草稿估算 · 正在更新',
+                      starting: '基础上下文 · 草稿计算中',
+                      error: '基础上下文 · 草稿估算暂不可用',
+                    }[draft.state]
                   : meter?.estimated
                     ? '当前请求输入估算'
                     : '当前调用实际输入及输出'}{' '}
@@ -196,7 +208,7 @@ export function ContextGauge({
             {prediction && (
               <small>
                 首步仅加载交付判断工具。独立 Skills 清单未加载。
-                {draft?.images ? '图片按每张约 ' + number(imageTokenEstimate) + ' tokens 估算。' : ''}
+                {draft.cost.images ? '图片按每张约 ' + number(imageTokenEstimate) + ' tokens 估算。' : ''}
               </small>
             )}
             {meter?.stage && <small>当前阶段 · {phases[meter.stage] ?? '模型处理'}</small>}
