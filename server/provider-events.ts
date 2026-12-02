@@ -30,6 +30,9 @@ type Wire = {
 type Snapshot = {
   text: string;
   analysisShown: boolean;
+  liveText: boolean;
+  sourceLimit: number;
+  related: PublicBlock[];
   summary: string;
   summaryAtStart: number;
   sources: LinkSource[];
@@ -85,13 +88,16 @@ export class ProviderEvents {
     };
     providerModels.setProvider(wrapped);
   }
-  begin(id: string) {
+  begin(id: string, liveText = true, sourceLimit = 24) {
     let s = this.states.get(id);
     if (!s) {
       const saved = this.db.savedLive(id);
       s = {
         text: '',
         analysisShown: false,
+        liveText,
+        sourceLimit,
+        related: [],
         summary: saved.summary,
         summaryAtStart: saved.summary.length,
         sources: saved.sources,
@@ -101,6 +107,9 @@ export class ProviderEvents {
       this.states.set(id, s);
     }
     s.text = '';
+    s.liveText = liveText;
+    s.sourceLimit = sourceLimit;
+    s.related = [];
     s.searchIds.clear();
     s.citations = [];
     if (s.summary) s.summary += '\n';
@@ -115,7 +124,7 @@ export class ProviderEvents {
         !/^https?:\/\//i.test(b.url) ||
         b.url.length > 2048 ||
         s.sources.some((x) => x.url === b.url) ||
-        s.sources.length >= 24
+        s.sources.length >= s.sourceLimit
       )
         return;
       try {
@@ -143,7 +152,7 @@ export class ProviderEvents {
       }
       if (b.type === 'web_search_call') {
         if (b.id) s.searchIds.add(b.id);
-        for (const x of b.action?.sources ?? []) add(x);
+        for (const x of b.action?.sources ?? []) if (s.related.length < 128) s.related.push(x);
       }
       for (const part of b.content ?? [])
         for (const a of part.annotations ?? [])
@@ -158,6 +167,7 @@ export class ProviderEvents {
           }
     };
     if (e.type === 'response.output_text.delta') {
+      if (!s.liveText) return;
       if (!s.text) this.db.trace(id, 'writing', '正在输出回复');
       s.text = (s.text + (e.delta ?? '')).slice(0, 64000);
     } else if (e.type === 'response.reasoning_summary_text.delta')
@@ -174,6 +184,8 @@ export class ProviderEvents {
       item(e.item);
     } else if (e.type === 'response.output_item.added' && e.item?.type === 'function_call') {
       const names: Record<string, string> = {
+        chooseDeliverable: '确定交付形式',
+        publishAnalysisReport: '提交深度报告',
         reportProgress: '发布处理计划',
         readVersion: '读取基线',
         checkApp: '校验候选源码',
@@ -188,8 +200,10 @@ export class ProviderEvents {
       };
       this.db.trace(id, 'tool-' + e.item.id, '调用工具 · ' + (names[e.item.name ?? ''] ?? '项目工具'));
     } else if (e.type === 'response.output_item.done' && e.item) item(e.item);
-    else if (e.type === 'response.completed') {
+    else if (e.type === 'response.completed' || e.type === 'response.incomplete') {
       for (const b of e.response?.output ?? []) item(b);
+      for (const related of s.related) add(related);
+      s.related = [];
     } else return;
     if (!s.timer) s.timer = setTimeout(() => this.flush(id), 120);
   }

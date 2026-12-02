@@ -1,5 +1,6 @@
 import type { ModelId } from './types.ts';
 
+export type OutputMode = 'auto' | 'page' | 'text';
 export const modelIds: ModelId[] = ['gpt-6.2-sol', 'gpt-6.2-astra'];
 export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof efforts)[number];
@@ -53,6 +54,12 @@ export const plugins = [
     name: 'Mermaid 图表',
     group: '展示',
     description: '将回答中的 Mermaid 代码块渲染成可查看的图表。',
+  },
+  {
+    id: 'deepReports',
+    name: '深度分析报告',
+    group: '研究',
+    description: '围绕两个研究问题核对资料，交付含证据、分析、局限和行动建议的网页或文字报告。',
   },
   {
     id: 'statistics',

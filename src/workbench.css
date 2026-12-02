@@ -482,3 +482,15 @@ table {
     padding: 9px;
   }
 }
+
+.delivery-mode {
+  min-width: 0; max-width: 7.6em; padding: 5px 2px; border: 0; border-radius: 4px;
+  background: transparent; color: #47546c; font: inherit; font-size: .78rem; cursor: pointer;
+}
+.composer-actions { flex-wrap: wrap; }
+.send-wrap { margin-left: auto; }
+.preview-sources, .report-transcript { font-size: .85rem; color: #34455d; }
+.preview-sources { padding: 6px 14px; border-bottom: 1px solid #e1e5ed; }
+.preview-sources[open] .answer-sources { max-height: 11rem; overflow: auto; }
+.preview-sources summary, .report-transcript summary { cursor: pointer; }
+.report-transcript[open] .answer-markdown { margin-top: .7rem; }

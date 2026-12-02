@@ -27,7 +27,7 @@ function inspectElement(node: DefaultTreeAdapterTypes.Element, issues: Set<strin
 export function diagnose(a: Artifact): string[] {
   const issues = new Set<string>();
   if (!a.title.trim() || a.title.length > 80 || a.summary.length > 600) issues.add('标题或摘要超出限制');
-  if (!a.html.trim() || !a.js.trim()) issues.add('需要页面内容及可交互的 JavaScript');
+  if (!a.html.trim()) issues.add('需要可预览的页面内容');
   if (Buffer.byteLength(JSON.stringify(a)) > 80_000) return ['候选超过 80 KB，请缩小本轮改动'];
   const fragment = parseFragment(a.html);
   if (!fragment.childNodes.some((node) => 'tagName' in node)) issues.add('HTML 缺少可见元素');

@@ -5,6 +5,7 @@ import {
   Check,
   Folder,
   Globe,
+  BookOpenText,
   Image,
   MessageCircle,
   Puzzle,
@@ -33,6 +34,7 @@ export const pageNames: Record<ControlPage, string> = {
   schedules: '定时任务',
 };
 const icons = {
+  deepReports: BookOpenText,
   statistics: Activity,
   files: Folder,
   terminal: Terminal,

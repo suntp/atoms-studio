@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { obj, str } from '@earendil-works/pi-schema';
+import { arr, obj, oneOf, str } from '@earendil-works/pi-schema';
 import {
   createRegistry,
   defineExtension,
@@ -19,12 +19,13 @@ import {
 } from '@earendil-works/pi-ai';
 import { ProviderEvents } from './provider-events.ts';
 import { pluginExtensions } from './extensions.ts';
-import { payloadTokens } from './tokens.ts';
+import { prepareRequest } from './agent-request.ts';
+import { decide } from './delivery.ts';
 import { config, providerModels, PublicError } from './config.ts';
 import { Store, type Work } from './store.ts';
 import { diagnose } from './validation.ts';
 
-import { instructions, searchMode } from './prompt.ts';
+import { instructions } from './prompt.ts';
 
 function toolText(data: unknown) {
   return [{ type: 'text', text: JSON.stringify(data) }] as TextContent[];
@@ -44,6 +45,32 @@ function readableFailure(reason: unknown) {
   return '本轮请求未完成。可以补充要求再试，已有对话与版本仍然保留。';
 }
 function extensions(db: Store, events: ProviderEvents, scope?: string) {
+  const chooseDeliverable = defineTool({
+    name: 'chooseDeliverable',
+    description:
+      'Determine the deliverable from the current request and prior project context. Specify an explicit format only when requested; complete reports default to webpages.',
+    parameters: obj({
+      intent: oneOf(['answer', 'website', 'analysis_report'] as const),
+      format: oneOf(['default', 'webpage', 'text_only'] as const),
+      questions: arr(str()),
+    }),
+    replay: 'safe',
+    execute: async ({ intent, format, questions }, api) => {
+      const r = db.bound(api.conversationId, scope);
+      const current = db.delivery(r);
+      if (!current) throw new Error('Legacy run does not need routing.');
+      if (current.kind !== 'pending') return { output: toolText(current) };
+      const result = decide(
+        current,
+        intent,
+        format,
+        questions,
+        db.policy(r).installed.includes('deepReports'),
+      );
+      db.chooseDelivery(r, result);
+      return { output: toolText(result) };
+    },
+  });
   const progress = defineTool({
     name: 'reportProgress',
     description: 'Publish a brief user-facing plan for the next concrete steps of a multi-step task.',
@@ -72,13 +99,19 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
       return { output: toolText({ title: base.title, html: base.html, css: base.css, js: base.js }) };
     },
   });
+  const pageWork = (conversation: number) => {
+    const r = db.bound(conversation, scope),
+      delivery = db.delivery(r);
+    if (delivery && delivery.kind !== 'page') throw new Error('This turn does not permit an app version.');
+    return r;
+  };
   const checkApp = defineTool({
     name: 'checkApp',
     description: 'Check the complete new app. Returns candidateId on success, diagnostics otherwise.',
     parameters: obj({ title: str(), summary: str(), html: str(), css: str(), js: str() }),
     replay: 'safe',
     execute: async (a, api) => {
-      const r = db.bound(api.conversationId, scope);
+      const r = pageWork(api.conversationId);
       if (r.status === 'failed' || r.status === 'succeeded')
         return {
           isError: true,
@@ -109,13 +142,13 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
     parameters: obj({ candidateId: str() }),
     replay: 'safe',
     execute: async ({ candidateId }, api) => {
-      const versionId = db.commit(db.bound(api.conversationId, scope), candidateId);
+      const versionId = db.commit(pageWork(api.conversationId), candidateId);
       return { output: toolText({ versionId }), control: { terminate: true } };
     },
   });
   return defineExtension({
     name: 'atoms-app-builder',
-    tools: [progress, readVersion, checkApp, commitApp],
+    tools: [chooseDeliverable, progress, readVersion, checkApp, commitApp],
     hooks: [
       hook(GenerationTask, {
         beforeRequest: ({ messages }, api) => {
@@ -144,41 +177,8 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
         },
         beforeProviderRequest: ({ payload }, api) => {
           const r = db.bound(api.conversationId, scope);
-          const original = payload as Record<string, unknown>;
-          const profile = db.policy(r),
-            mode = searchMode(r.prompt, profile.installed.includes('search')),
-            web = mode !== 'disabled';
-          const explicit = mode === 'required' && !db.searched(r.id);
-          const body = {
-            ...original,
-            store: false,
-            parallel_tool_calls: false,
-            tool_choice: explicit ? { type: 'web_search' } : 'auto',
-            tools: [
-              ...(Array.isArray(original.tools) ? original.tools : []),
-              ...(web ? [{ type: 'web_search' }] : []),
-            ],
-            ...(web
-              ? {
-                  max_tool_calls: 1,
-                  include: [
-                    ...new Set([
-                      ...(Array.isArray(original.include) ? original.include : []),
-                      'web_search_call.action.sources',
-                    ]),
-                  ],
-                }
-              : {}),
-            max_output_tokens: Math.min(
-              config.maxOutput,
-              Math.max(2048, Math.floor(profile.context / 4)),
-            ),
-          };
-          const systemInput = Array.isArray(original.input)
-            ? original.input.filter((x) => x && ['developer', 'system'].includes(x.role))
-            : [];
-          db.reserve(r, payloadTokens(body), web, payloadTokens({ ...body, input: systemInput }));
-          events.begin(r.id);
+          const { body, liveText, sourceLimit } = prepareRequest(db, r, payload as Record<string, unknown>);
+          events.begin(r.id, liveText, sourceLimit);
           return { payload: body };
         },
         afterResponse: (message, api) => {
@@ -200,6 +200,14 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
         onYield: (message, api) => {
           const r = db.bound(api.conversationId, scope);
           events.flush(r.id);
+          const delivery = db.delivery(r);
+          if (delivery && delivery.kind !== 'reply') {
+            return {
+              kind: 'continue',
+              continue:
+                'Continue the current turn using its required delivery tool. Retain gathered facts for the final artifact.',
+            };
+          }
           const text = message.content
             .filter((x) => x.type === 'text')
             .map((x) => x.text)

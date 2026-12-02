@@ -139,6 +139,8 @@ app.post('/api/projects/:id/runs', (req, res) => {
     model: resolveModel(choice, db.workspace.preferences(v).defaultModel),
     prompt,
     uploads: b.uploads,
+    outputMode: b.outputMode,
+    timeZone: b.timeZone,
   });
   worker.wake();
   res.status(202).json({ runId: id, status: db.run(v, id).status });

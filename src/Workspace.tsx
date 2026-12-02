@@ -23,7 +23,7 @@ import { MODEL_NAMES, terminal } from '../shared/types.ts';
 import { api, errorText, shortDate } from './api.ts';
 import { Answer, Sources } from './Answer.tsx';
 import { ProjectTools } from './ProjectTools.tsx';
-import type { Preferences, Upload, UiAudit } from '../shared/workbench.ts';
+import type { OutputMode, Preferences, Upload, UiAudit } from '../shared/workbench.ts';
 import { Composer } from './Composer.tsx';
 import { Preview, type PreviewControl } from './Preview.tsx';
 
@@ -52,6 +52,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null),
     [error, setError] = useState(''),
     [network, setNetwork] = useState('');
+  const [outputMode, setOutputMode] = useState<OutputMode>('auto');
   const [draft, setDraft] = useState(() => sessionStorage.getItem('draft:' + id) ?? ''),
     [choice, setChoice] = useState<ModelChoice>('default'),
     [posting, setPosting] = useState(false);
@@ -202,6 +203,9 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
     return () => clearTimeout(timer);
   }, [detail?.nextScheduledAt, detail?.activeId, detail, refresh]);
   const selected = pinned ?? detail?.project.currentId ?? null;
+  const reportSources = selected
+    ? detail?.runs.find((r) => r.versionId === selected && r.kind === 'report')?.sources
+    : null;
   useEffect(() => {
     let keep = true;
     setAudit(null);
@@ -236,7 +240,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
       await preview.current?.flush();
       const prompt = suggested || draft.trim() || '请分析这些附件。',
         baseVersionId = detail.project.currentId,
-        signature = JSON.stringify([prompt, choice, baseVersionId, files]);
+        signature = JSON.stringify([prompt, choice, baseVersionId, files, outputMode]);
       if (request.current?.signature !== signature)
         request.current = { signature, id: crypto.randomUUID() };
       await api('/projects/' + id + '/runs', 'POST', {
@@ -244,10 +248,13 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
         modelChoice: choice,
         baseVersionId,
         clientRequestId: request.current.id,
+        outputMode,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         uploads: files,
       });
       request.current = null;
       setFiles([]);
+      setOutputMode('auto');
       changeDraft('');
       setPinned(null);
       wasActive.current = true;
@@ -291,9 +298,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
         (!selected && detail?.runs.length ? ' chat-only' : '')
       }
     >
-      {toolsOpen && (
-        <ProjectTools id={id} installed={prefs.installed} close={() => setToolsOpen(false)} />
-      )}
+      {toolsOpen && <ProjectTools id={id} installed={prefs.installed} close={() => setToolsOpen(false)} />}
 
       <div className="mobile-switch">
         <button className={mobile === 'chat' ? 'active' : ''} onClick={() => setMobile('chat')}>
@@ -362,36 +367,14 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                   {run.status === 'succeeded'
                     ? run.kind === 'clarify'
                       ? '等待澄清'
-                      : run.kind === 'chat'
-                        ? '已回复'
-                        : '已生成'
+                      : run.kind === 'report'
+                        ? '深度报告已完成'
+                        : run.kind === 'chat'
+                          ? '已回复'
+                          : '已生成'
                     : stages[run.status]}
                 </b>
               </div>
-              {run.reasoningSummary && (
-                <details className="reasoning-summary" open={!terminal(run.status)}>
-                  <summary>思考摘要</summary>
-                  <p>{run.reasoningSummary}</p>
-                </details>
-              )}
-              {(run.summary || run.liveText) && (
-                <Answer
-                  text={run.summary || run.liveText}
-                  diagrams={prefs.installed.includes('diagrams')}
-                  streaming={!terminal(run.status)}
-                />
-              )}
-              {run.question && (
-                <div className="clarify-options">
-                  {run.question.options.map((x) => (
-                    <button key={x} disabled={busy} onClick={() => void submit(x)}>
-                      {x}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <Sources sources={run.sources ?? []} />
-              {run.error && <p className="assistant-text">{run.error}</p>}
               <details
                 key={run.id + (terminal(run.status) ? '-done' : '-live')}
                 open={!terminal(run.status)}
@@ -406,6 +389,36 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
                   ))}
                 </ol>
               </details>
+              {run.reasoningSummary && (
+                <details className="reasoning-summary" open={!terminal(run.status)}>
+                  <summary>思考摘要</summary>
+                  <p>{run.reasoningSummary}</p>
+                </details>
+              )}
+              {(run.summary || run.liveText) && (
+                <Answer
+                  text={run.summary || run.liveText}
+                  diagrams={prefs.installed.includes('diagrams')}
+                  streaming={!terminal(run.status)}
+                />
+              )}
+              {run.reportBody && (
+                <details className="report-transcript">
+                  <summary>阅读完整报告与引用</summary>
+                  <Answer text={run.reportBody} diagrams={prefs.installed.includes('diagrams')} />
+                </details>
+              )}
+              {run.question && (
+                <div className="clarify-options">
+                  {run.question.options.map((x) => (
+                    <button key={x} disabled={busy} onClick={() => void submit(x)}>
+                      {x}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <Sources sources={run.sources ?? []} />
+              {run.error && <p className="assistant-text">{run.error}</p>}
               {run.versionId && (
                 <button className="version-link" onClick={() => void chooseVersion(run.versionId!)}>
                   <Eye size={14} />
@@ -440,6 +453,8 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             value={draft}
             onChange={changeDraft}
             choice={choice}
+            outputMode={outputMode}
+            onMode={setOutputMode}
             onChoice={(c) => {
               choiceChanged.current = true;
               setChoice(c);
@@ -531,6 +546,12 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             </button>
           </div>
         </div>
+        {!!reportSources?.length && tab === 'preview' && (
+          <details className="preview-sources">
+            <summary>打开报告来源（{reportSources.length}）</summary>
+            <Sources sources={reportSources} />
+          </details>
+        )}
         {history && (
           <div className="history-pop">
             <div className="section-head">

@@ -26,7 +26,8 @@ export type Run = {
   createdAt: number;
   finishedAt: number | null;
   versionId: string | null;
-  kind: 'app' | 'chat' | 'clarify';
+  kind: 'app' | 'chat' | 'clarify' | 'report';
+  reportBody: string | null;
   liveText: string;
   reasoningSummary: string;
   sources: LinkSource[];

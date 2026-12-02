@@ -5,6 +5,9 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import type { PluginId } from '../shared/workbench.ts';
 import { Store } from './store.ts';
 import { runTerminal } from './terminal.ts';
+import { checkReport, renderReport, reportReferences, reportSchema } from './reports.ts';
+import { diagnose } from './validation.ts';
+import { reportingWindow } from './delivery.ts';
 
 const output = (value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }];
 export function pluginExtensions(db: Store, scope?: string) {
@@ -15,6 +18,54 @@ export function pluginExtensions(db: Store, scope?: string) {
     return r;
   };
   return {
+    deepReports: defineExtension({
+      name: 'atoms-deep-reports',
+      tools: [
+        defineTool({
+          name: 'publishAnalysisReport',
+          description:
+            'Validate and publish the full structured analysis. Each finding separates observed evidence from interpretation. Cite supplied IDs in refs; timeline may be empty for non-temporal topics.',
+          parameters: reportSchema,
+          replay: 'safe',
+          execute: async (report, api) => {
+            const r = access(api.conversationId, 'deepReports'),
+              delivery = db.delivery(r);
+            if (delivery?.kind !== 'report' && delivery?.kind !== 'report_page')
+              throw new Error('No report requested for this turn.');
+            if (r.status === 'succeeded')
+              return { output: output({ published: true }), control: { terminate: true } };
+            const refs = reportReferences(
+              db.savedLive(r.id).sources,
+              db.uploads(r.id).map((f) => f.name),
+            );
+            const problems = checkReport(report, refs);
+            if (problems.length)
+              return {
+                isError: true,
+                output: output({ diagnostics: problems, references: refs.map((s) => s.id) }),
+              };
+            const { markdown, artifact } = renderReport(
+              report,
+              refs,
+              delivery.asOf,
+              reportingWindow(r.prompt, delivery.asOf),
+            );
+            const webpage = delivery.kind === 'report_page';
+            if (webpage) {
+              const diagnostics = diagnose(artifact);
+              if (diagnostics.length) return { isError: true, output: output({ diagnostics }) };
+            }
+            const versionId = db.transaction(() => {
+              db.trace(r.id, 'report-reviewed', '已核对报告结构与引用编号');
+              const version = webpage ? db.commit(r, db.stage(r, artifact), markdown) : null;
+              if (!webpage) db.answer(r, markdown, undefined, true);
+              return version;
+            });
+            return { output: output({ published: true, versionId }), control: { terminate: true } };
+          },
+        }),
+      ],
+    }),
     statistics: defineExtension({
       name: 'atoms-statistics',
       tools: [
@@ -148,7 +199,10 @@ export function pluginExtensions(db: Store, scope?: string) {
               options.some((x) => !x.trim() || x.length > 180)
             )
               throw new Error('Provide a short question and 2–5 concise options.');
-            const r = access(api.conversationId, 'clarify');
+            const r = access(api.conversationId, 'clarify'),
+              delivery = db.delivery(r);
+            if (delivery && delivery.kind !== 'reply')
+              throw new Error('The current deliverable is already specified.');
             db.trace(r.id, 'clarify', '等待用户选择');
             db.answer(r, question, { question, options });
             return { output: output({ asked: true }), control: { terminate: true } };

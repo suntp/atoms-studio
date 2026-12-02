@@ -2,7 +2,13 @@ import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUp, Check, ChevronDown, Cpu, LoaderCircle, Paperclip, X } from 'lucide-react';
 import { MODEL_NAMES, type Catalog, type ModelChoice } from '../shared/types.ts';
-import { defaultWindow, tokenLabel, type ContextMeter, type Upload } from '../shared/workbench.ts';
+import {
+  defaultWindow,
+  tokenLabel,
+  type ContextMeter,
+  type OutputMode,
+  type Upload,
+} from '../shared/workbench.ts';
 import { errorText } from './api.ts';
 
 type Props = {
@@ -10,6 +16,8 @@ type Props = {
   onChange: (s: string) => void;
   choice: ModelChoice;
   onChoice: (v: ModelChoice) => void;
+  outputMode: OutputMode;
+  onMode: (v: OutputMode) => void;
   catalog: Catalog;
   disabled: boolean;
   compact?: boolean;
@@ -25,6 +33,8 @@ export function Composer({
   onChange,
   choice,
   onChoice,
+  outputMode,
+  onMode,
   catalog,
   disabled,
   compact = false,
@@ -172,6 +182,18 @@ export function Composer({
             {MODEL_NAMES[choice === 'default' ? catalog.defaultId : choice]}
             <ChevronDown size={13} />
           </button>
+          <select
+            className="delivery-mode"
+            aria-label="交付形式"
+            title="本次消息的交付形式"
+            value={outputMode}
+            disabled={disabled}
+            onChange={(e) => onMode(e.target.value as OutputMode)}
+          >
+            <option value="auto">自动判断</option>
+            <option value="page">生成网页</option>
+            <option value="text">只要文字</option>
+          </select>
           {documents && (
             <>
               <input
@@ -225,8 +247,8 @@ export function Composer({
                 已用约 {used.toLocaleString()}，共 {max.toLocaleString()} tokens
                 <small>
                   计入保留的对话、系统工具和当前草稿。上次实际输入{' '}
-                  {meter?.lastInput?.toLocaleString() ?? '—'}，缓存{' '}
-                  {meter?.cached.toLocaleString() ?? '—'}。
+                  {meter?.lastInput?.toLocaleString() ?? '—'}，缓存 {meter?.cached.toLocaleString() ?? '—'}
+                  。
                 </small>
               </span>
             )}

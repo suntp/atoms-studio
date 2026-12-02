@@ -14,6 +14,7 @@ export function startScheduler(store: Store, wake: () => void) {
             choice: schedule.model,
             model,
             prompt: schedule.prompt,
+            timeZone: schedule.zone,
           });
           store.workspace.advanced(schedule, now, run, null);
         });
