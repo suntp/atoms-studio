@@ -25,9 +25,7 @@ test('a v1 database keeps its finished version, state, usage and outstanding Pi 
   const oldPrefs = defaultPreferences();
   oldPrefs.installed = ['files', 'search'];
   oldPrefs.models['gpt-6.2-sol'].context = 32000;
-  legacy
-    .prepare('UPDATE visitors SET preferences_json=? WHERE id=?')
-    .run(JSON.stringify(oldPrefs), 'owner');
+  legacy.prepare('UPDATE visitors SET preferences_json=? WHERE id=?').run(JSON.stringify(oldPrefs), 'owner');
   legacy.close();
   const db = new Store(path);
   try {
@@ -111,4 +109,52 @@ test('v3 schedule ownership survives migration and manual edits stay outside bou
     '["原需求"]',
   );
   stored.close();
+});
+
+test('v8 eager skill profiles become name/description snapshots with the original version available on demand', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'atoms-lazy-upgrade-')),
+    path = join(dir, 'db.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const initial = new Store(path),
+    owner = initial.visitor(undefined).id,
+    p = initial.createProject(owner, '旧技能');
+  const id = initial.admit(owner, p.id, {
+    requestId: 'old',
+    baseId: null,
+    prompt: '文案',
+    choice: 'default',
+    model: 'gpt-6.2-sol',
+  });
+  initial.close();
+  const raw = new DatabaseSync(path),
+    doc = {
+      id: 'style',
+      name: '文风',
+      description: '排版约定',
+      instructions: '---\ndisable-model-invocation: true\n---\n当时的完整技能正文',
+    };
+  raw
+    .prepare("UPDATE runs SET profile_json=json_set(profile_json,'$.skills',json(?)) WHERE id=?")
+    .run(JSON.stringify([doc]), id);
+  raw.exec(
+    'ALTER TABLE visitor_skills DROP COLUMN manual_only; DROP TABLE run_skill_snapshots; DROP TABLE skill_bodies; PRAGMA user_version=8',
+  );
+  raw.close();
+  const db = new Store(path);
+  t.after(() => db.close());
+  const r = db.pending()[0],
+    profile = db.policy(r);
+  assert.deepEqual(profile.skills, [
+    { id: 'style', name: '文风', description: '排版约定', disableModelInvocation: true },
+  ]);
+  assert.deepEqual(
+    await db.skills.read(
+      db,
+      { ...r, prompt: '/skill:文风' },
+      profile,
+      { path: '/atoms/skills/installed/style/SKILL.md' },
+      'test',
+    ),
+    [{ type: 'text', text: doc.instructions }],
+  );
 });

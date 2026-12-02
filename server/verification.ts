@@ -165,7 +165,9 @@ export function verifierExtension(db: Store, r: Work, events: ProviderEvents) {
           const previous = ticket().replay,
             name = previous ? 'recordVerification' : 'replayMobilePreview';
           const original = payload as Record<string, unknown>;
-          const tools = (original.tools as { name?: string }[]).filter((t) => t.name === name);
+          const tools = (original.tools as { name?: string }[]).filter(
+            (t) => t.name === 'replayMobilePreview' || t.name === 'recordVerification',
+          );
           const body = {
             ...original,
             tools,

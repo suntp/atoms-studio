@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { measureModelInput } from '../server/tokens.ts';
 import { test } from 'node:test';
 import { Store } from '../server/store.ts';
 import { compileProject } from '../server/source-project.ts';
@@ -52,9 +53,7 @@ test('compiled project, manual versions and queued follow-ups share the correct 
   assert.equal(db.workspace.read(p.id, 'later.txt'), 'later');
   assert.equal(db.admit(owner, p.id, later), second);
   db.drain(second);
-  const edits = [
-    { selector: '#app #title', texts: { 0: '今日计数' }, styles: { 'border-radius': '12px' } },
-  ];
+  const edits = [{ selector: '#app #title', texts: { 0: '今日计数' }, styles: { 'border-radius': '12px' } }];
   const v2 = db.editPreview(owner, v1, 'manual', edits);
   assert.equal(db.editPreview(owner, v1, 'manual', edits), v2);
   assert.throws(() => db.editPreview(other, v2, 'wrong', edits));
@@ -67,9 +66,7 @@ test('compiled project, manual versions and queued follow-ups share the correct 
     3,
   );
   assert.deepEqual(
-    JSON.parse(
-      edited.artifact.source!.files.find((f) => f.path === 'src/atoms/visual-edits.json')!.content,
-    ),
+    JSON.parse(edited.artifact.source!.files.find((f) => f.path === 'src/atoms/visual-edits.json')!.content),
     edits,
   );
   assert.equal(db.version(owner, v1).artifact.source!.edits.length, 0);
@@ -121,16 +118,16 @@ test('custom schedule creates independent chats and anchors a monthly interval a
   assert.equal(db.projects(owner).length, 2);
   assert.notEqual(db.workspace.schedules(owner)[0].lastProjectId, first.lastProjectId);
   const [earlier] = db.pending();
-  assert.equal(db.pending().length,1);
+  assert.equal(db.pending().length, 1);
   const edition = db.editions.context(earlier.id)!;
-  assert.equal(edition.previous,null);
-  const firstSnapshot = {title:'首报',conclusion:'观察',findings:[],sources:[]};
-  db.answer(earlier,'首报',undefined,true);
-  db.editions.save(earlier.id,edition,firstSnapshot);
+  assert.equal(edition.previous, null);
+  const firstSnapshot = { title: '首报', conclusion: '观察', findings: [], sources: [] };
+  db.answer(earlier, '首报', undefined, true);
+  db.editions.save(earlier.id, edition, firstSnapshot);
   db.drain(earlier.id);
   const [later] = db.pending();
-  assert.notEqual(earlier.projectId,later.projectId);
-  assert.deepEqual(db.editions.context(later.id)?.previous,{at:start,snapshot:firstSnapshot});
+  assert.notEqual(earlier.projectId, later.projectId);
+  assert.deepEqual(db.editions.context(later.id)?.previous, { at: start, snapshot: firstSnapshot });
   const jan = Date.parse('2028-01-31T01:00:00Z');
   assert.equal(
     nextOccurrence(
@@ -140,13 +137,18 @@ test('custom schedule creates independent chats and anchors a monthly interval a
     Date.parse('2028-03-31T01:00:00Z'),
   );
 });
-test('installed skills are isolated, frozen at admission and counted by the first-request gauge', (t) => {
+test('installed skills are isolated, frozen at admission and read by Pi only when invoked', async (t) => {
   const db = new Store(':memory:');
   t.after(() => db.close());
   const owner = db.visitor(undefined).id,
     other = db.visitor(undefined).id;
   const market = db.workspace.market,
-    skill = { id: 'house-style', name: '文风', description: '品牌用语', instructions: '用简短句子。' };
+    skill = {
+      id: 'house-style',
+      name: '文风',
+      description: '品牌用语',
+      instructions: '用简短句子。\n保留单位。',
+    };
   assert.deepEqual(market.sources(owner), [officialMarket]);
   market.source(owner, officialMarket, false);
   assert.deepEqual(market.sources(other), [officialMarket]);
@@ -157,9 +159,32 @@ test('installed skills are isolated, frozen at admission and counted by the firs
   assert.equal(meter.next!.setup[model].skillCount, 1);
   const p = db.createProject(owner, '指南');
   db.admit(owner, p.id, input);
+  const active = db.pending()[0],
+    frozen = db.policy(active);
+  const prefix = agentInstructions(frozen.installed, frozen.skills);
+  assert.match(prefix, /文风/);
+  assert.match(prefix, /品牌用语/);
+  assert.ok(!prefix.includes(skill.instructions));
+  assert.ok(!agentInstructions(frozen.installed, [skill]).includes(skill.instructions));
+  assert.ok(!JSON.stringify(prefs).includes(skill.instructions));
+  market.save(owner, { ...skill, instructions: '下一次启用才可见。' }, 'custom');
   market.change(owner, skill.id, 'disable');
-  const frozen = db.policy(db.pending()[0]);
-  assert.match(agentInstructions(frozen.installed, frozen.skills), /用简短句子/);
+  const path = '/atoms/skills/installed/' + skill.id + '/SKILL.md';
+  const read = (path: string, offset?: number) =>
+    db.skills.read(db, active, frozen, { path, offset }, 'call1');
+  const docs = await read(path);
+  assert.deepEqual(docs, [{ type: 'text', text: skill.instructions }]);
+  assert.deepEqual(await read(path, 2), [{ type: 'text', text: '保留单位。' }]);
+  assert.match(prefix, /<available_skills>/);
+  assert.ok(prefix.includes(path));
+  await assert.rejects(read('/atoms/skills/installed/unknown/SKILL.md'));
+  const tokens = measureModelInput({
+    input: [
+      { type: 'function_call', name: 'read', arguments: JSON.stringify({ path }), call_id: 'call1' },
+      { type: 'function_call_output', call_id: 'call1', output: JSON.stringify(docs) },
+    ],
+  });
+  assert.ok(tokens.parts.skills > 0);
   assert.equal(db.workspace.preferences(owner).skills, undefined);
   assert.equal(db.workspace.preferences(other).skills, undefined);
 });
@@ -174,11 +199,16 @@ test('a marketplace manifest can explicitly declare skills relative to its repos
     const url = String(input);
     if (url.endsWith('/.claude-plugin/marketplace.json'))
       return Response.json({ plugins: [{ name: 'writing', source: './', skills: ['./skills/voice'] }] });
-    if (url.endsWith('/skills/voice/SKILL.md')) return new Response('Use plain language.');
+    if (url.endsWith('/skills/voice/SKILL.md'))
+      return new Response(
+        '---\nname: editorial-voice\ndescription: >-\n  A writing style\n  for reports.\n---\nUse plain language.',
+      );
     return new Response('', { status: 404 });
   };
   const docs = await remoteDocs('unit-fixture/root-market', 'writing');
-  assert.equal(docs[0].instructions, 'Use plain language.');
+  assert.match(docs[0].instructions, /Use plain language/);
+  assert.equal(docs[0].name, 'editorial-voice');
+  assert.equal(docs[0].description, 'A writing style for reports.');
 });
 
 test('syntax highlighting preserves every character and the colors of multiline tokens', async () => {

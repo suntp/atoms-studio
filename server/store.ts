@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { Revisions } from './revisions.ts';
 import { ReportEditions } from './report-editions.ts';
+import { SkillLibrary } from './skills.ts';
 import { RunGuidance } from './guidance.ts';
 import { MobileAccess } from './mobile.ts';
 import { WorkspaceData, uploadsOf } from './workspace-data.ts';
@@ -114,6 +115,7 @@ export class Store {
   readonly revisions: Revisions;
   readonly editions: ReportEditions;
   readonly guidance: RunGuidance;
+  readonly skills: SkillLibrary;
   private readonly cacheRates = new Map<string, number | null>();
   private readonly meterCache = new Map<
     string,
@@ -128,6 +130,7 @@ export class Store {
     this.revisions = new Revisions(this.db);
     this.editions = new ReportEditions(this.db);
     this.guidance = new RunGuidance(this.db);
+    this.skills = new SkillLibrary(this.db);
     this.events.setMaxListeners(0);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
     if (!this.one<{ user_version: number }>('PRAGMA user_version')?.user_version) {
@@ -174,6 +177,13 @@ export class Store {
       this.transaction(() => {
         this.db.exec(readFileSync(new URL('./migrate-v8.sql', import.meta.url), 'utf8'));
         this.db.exec('PRAGMA user_version=8');
+      });
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 8)
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v9.sql', import.meta.url), 'utf8'));
+        this.workspace.market.refreshImportedMetadata();
+        this.skills.migrateInvocationFlags();
+        this.db.exec('PRAGMA user_version=9');
       });
   }
   close() {
@@ -492,6 +502,7 @@ export class Store {
           throw new PublicError(409, '这次请求的内容已改变，请重新提交。');
         return old.id;
       }
+      this.checkBudget(visitor, null);
       const occupied = !!this.one('SELECT 1 FROM runs WHERE project_id=? AND drained=0', projectId);
       if (p.currentId !== input.baseId && !(input.enqueue && (occupied || input.followLatest)))
         throw new PublicError(409, '项目已有更新，请先刷新。');
@@ -526,6 +537,7 @@ export class Store {
         Number(occupied),
         input.baseId,
       );
+      if (prefs.skills?.length) this.skills.freeze(visitor, id);
       this.exec(
         "UPDATE runs SET kind='chat',runtime_scope='project',uploads_ready=?,profile_json=?,uploads_json=?,delivery_json=? WHERE id=?",
         Number(!occupied),
@@ -682,6 +694,24 @@ export class Store {
       id,
     );
   }
+  private checkBudget(visitor: string, reservation: number | null) {
+    // At admission only settled spend can exhaust a day. In-flight reservations may be released before a queued task runs.
+    const amount =
+      reservation === null
+        ? 'a.estimated_usd_micros'
+        : 'COALESCE(a.estimated_usd_micros,a.reserved_usd_micros)';
+    const totals = this.one<{ guest: number; site: number }>(
+      `SELECT COALESCE(SUM(CASE WHEN p.visitor_id=? THEN ${amount} ELSE 0 END),0) AS guest,
+      COALESCE(SUM(${amount}),0) AS site FROM run_attempts a JOIN runs r ON r.id=a.run_id JOIN projects p ON p.id=r.project_id WHERE a.started_at>=?`,
+      visitor,
+      dayStart(),
+    )!;
+    const required = reservation ?? 1;
+    if (totals.guest + required > config.visitorMicros)
+      throw new PublicError(429, '访客今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。');
+    if (totals.site + required > config.dailyMicros)
+      throw new PublicError(429, '全站今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。');
+  }
   reserve(
     r: Work,
     inputTokens: number,
@@ -726,16 +756,11 @@ export class Store {
               output +
             (webEnabled ? webReserveMicros : 0),
         );
-      const usage = `SELECT COALESCE(SUM(COALESCE(a.estimated_usd_micros,a.reserved_usd_micros)),0) n FROM run_attempts a JOIN runs r ON r.id=a.run_id JOIN projects p ON p.id=r.project_id WHERE a.started_at>=?`;
       const visitor = this.one<{ id: string }>(
         'SELECT visitor_id AS id FROM projects WHERE id=?',
         r.projectId,
       )!.id;
-      const day = dayStart();
-      if (this.count(usage + ' AND p.visitor_id=?', day, visitor) + reserved > config.visitorMicros)
-        throw new PublicError(429, '访客今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。');
-      if (this.count(usage, day) + reserved > config.dailyMicros)
-        throw new PublicError(429, '全站今日剩余预算不足以预留本次模型请求，请查看「额度与用量」。');
+      this.checkBudget(visitor, reserved);
       this.exec(
         `INSERT INTO run_attempts(run_id,attempt_no,purpose,outcome,reserved_usd_micros,started_at,input_estimate,overhead,composition_json) VALUES(?,?,?,'started',?,?,?,?,?)`,
         r.id,
@@ -1116,7 +1141,7 @@ export class Store {
         )!.prompt;
         const files = this.uploads(latest.id),
           plan = {
-            setup: routingSetups(frozen.installed, frozen.skills),
+            setup: routingSetups(this, frozen.installed, frozen.skills),
             ...this.nextProjectContext(project, frozen.context),
           };
         const projected = projectContext(plan, latest.model, frozen.context, {
@@ -1151,7 +1176,7 @@ export class Store {
       };
     }
     const next = {
-      setup: routingSetups(prefs.installed, prefs.skills),
+      setup: routingSetups(this, prefs.installed, prefs.skills),
       ...(project
         ? this.nextProjectContext(project, Math.max(...Object.values(prefs.models).map((m) => m.context)))
         : { project: 0, emptyBodyTokens, recentTurns: [] }),

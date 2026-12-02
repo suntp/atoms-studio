@@ -1,13 +1,20 @@
 import { config } from './config.ts';
+import { routingChoice } from './tool-catalog.ts';
 import { classifyInstructions, reportingWindow, routingTool } from './delivery.ts';
-import { pluginManifest, skillGuidance } from './prompt.ts';
+import { buildInstructions } from './prompt.ts';
+import { skillPrompt } from './skills.ts';
 import { guidePrevious } from './report-editions.ts';
 import { reportReferences } from './reports.ts';
 import { type Store, type Work } from './store.ts';
 import { measureModelInput, payloadTokens } from './tokens.ts';
 
 type Tool = { type: string; name?: string };
-type Option = 'auto' | 'required' | { type: 'function'; name: string } | { type: 'web_search' };
+type Option =
+  | 'auto'
+  | 'required'
+  | { type: 'function'; name: string }
+  | { type: 'web_search' }
+  | { type: 'allowed_tools'; mode: 'auto' | 'required'; tools: Tool[] };
 
 export function prepareRequest(db: Store, r: Work, original: Record<string, unknown>) {
   const profile = db.policy(r),
@@ -15,7 +22,11 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
     kind = delivery?.kind;
   const effectivePrompt = db.guidance.text(r);
   const search = db.guidance.search(r, profile.installed.includes('search'));
-  const functions = (Array.isArray(original.tools) ? original.tools : []) as Tool[];
+  // Pi has already resolved this conversation's extensions and serialized their complete tool schemas.
+  const functions = (Array.isArray(original.tools) ? original.tools : []).filter(
+    (t) => t.type === 'function',
+  ) as Tool[];
+  const declared = [...functions, ...(profile.installed.includes('search') ? [{ type: 'web_search' }] : [])];
   const standard = functions.filter(
     (t) =>
       t.name !== 'chooseDeliverable' &&
@@ -38,7 +49,7 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
   };
 
   if (kind === 'pending') {
-    force(routingTool.name);
+    choice = routingChoice(!!(profile.installed.length || profile.skills?.length));
     purpose = 'route';
     label = '判断本轮交付形式';
     instruction = classifyInstructions;
@@ -89,7 +100,8 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
       force('readVersion');
       label = '读取待修改的网页';
     } else if (db.revisions.ticket(r.id)) {
-      force('checkApp');
+      tools = functions.filter((t) => t.name === 'checkApp' || t.name === 'read');
+      choice = 'required';
       label = '构建 Agent 正在修订手机点选的元素';
     } else if (search === 'required' && !db.searched(r.id)) {
       tools = [];
@@ -116,10 +128,22 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
     ...original,
     store: false,
     parallel_tool_calls: false,
-    tool_choice: choice,
-    tools: [...tools, ...(web ? [{ type: 'web_search' }] : [])],
+    tool_choice:
+      typeof choice === 'string'
+        ? {
+            type: 'allowed_tools',
+            mode: choice,
+            tools: [
+              ...tools.map((t) => ({ type: 'function', name: t.name })),
+              ...(web ? [{ type: 'web_search' }] : []),
+            ],
+          }
+        : choice,
+    tools: declared,
     max_output_tokens: limit,
   };
+  if (kind === 'page' || !delivery)
+    instruction = [instruction, buildInstructions].filter(Boolean).join('\n\n');
   if (instruction) body.instructions = [original.instructions, instruction].filter(Boolean).join('\n\n');
   if (Object.keys(data).length)
     body.input = [
@@ -141,8 +165,8 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
   }
   db.guidance.apply(r.id, body);
   const input = measureModelInput(body, {
-    plugins: pluginManifest(profile.installed),
-    skills: skillGuidance(profile.skills),
+    plugins: '',
+    skills: skillPrompt(profile.installed, profile.skills, db.guidance.requests(r)),
   });
   db.reserve(
     r,

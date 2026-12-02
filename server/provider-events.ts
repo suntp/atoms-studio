@@ -207,6 +207,7 @@ export class ProviderEvents {
     } else if (e.type === 'response.output_item.added' && e.item?.type === 'function_call') {
       const names: Record<string, string> = {
         chooseDeliverable: '确定交付形式',
+        read: 'Pi 文件读取',
         publishAnalysisReport: '提交深度报告',
         publishReportEdition: '发布本期报告与差异',
         replayMobilePreview: '手机视口重放',

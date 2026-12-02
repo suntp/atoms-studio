@@ -90,9 +90,12 @@ export class RunGuidance {
       return { runId: run, fresh: true };
     });
   }
-  text(r: Pick<Work, 'id' | 'prompt'>) {
+  requests(r: Pick<Work, 'id' | 'prompt'>) {
     const rows = this.sql.prepare('SELECT prompt FROM run_guidance WHERE run_id=? ORDER BY id').all(r.id);
-    return [r.prompt, ...rows.map((x) => String(x.prompt))].join('\n');
+    return [r.prompt, ...rows.map((x) => String(x.prompt))];
+  }
+  text(r: Pick<Work, 'id' | 'prompt'>) {
+    return this.requests(r).join('\n');
   }
   search(r: Pick<Work, 'id' | 'prompt'>, installed: boolean) {
     if (!installed) return 'disabled';

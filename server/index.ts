@@ -5,7 +5,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { catalog, config, PublicError, resolveModel } from './config.ts';
 import { createWorker } from './agent.ts';
 import { initialRequest } from './routing-context.ts';
-import { plugins } from '../shared/workbench.ts';
+import { pluginIndex, skillIndex } from './skills.ts';
 import { Store } from './store.ts';
 import { marketRepo, catalogEntries, remoteDocs } from './market.ts';
 import { registerMobile } from './mobile-routes.ts';
@@ -98,9 +98,15 @@ app.get('/api/context/initial', (req, res) => {
   res.json({
     sample:
       '新会话的首轮输入示例，包含模型可见的完整消息、工具定义和路由设置。使用当前访客已保存的偏好，运行编号和用户消息为示例值。',
-    plugins: plugins.filter((p) => prefs.installed.includes(p.id)).map(({ id, name }) => ({ id, name })),
-    skills: skills.map(({ name, instructions }) => ({ name, instructions })),
-    request: initialRequest(prefs.defaultModel, prefs.installed, skills, '做一个读书清单网页'),
+    plugins: pluginIndex(prefs.installed).map(({ name, description, filePath }) => ({
+      name,
+      description,
+      location: filePath,
+    })),
+    skills: skillIndex(skills, prefs.installed)
+      .filter((s) => !s.disableModelInvocation)
+      .map(({ name, description }) => ({ name, description })),
+    request: initialRequest(db, prefs.defaultModel, prefs.installed, skills, '做一个读书清单网页'),
   });
 });
 app.get('/api/settings', (req, res) => res.json(db.workspace.preferences(visitor(req, res))));

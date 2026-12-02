@@ -8,7 +8,7 @@ import { ProviderEvents } from '../server/provider-events.ts';
 import { providerModels } from '../server/config.ts';
 import { prepareRequest } from '../server/agent-request.ts';
 import { initialRequest } from '../server/routing-context.ts';
-import { routingTool } from '../server/delivery.ts';
+import { functionCatalog, routingChoice } from '../server/tool-catalog.ts';
 import { agentInstructions, runPrompt } from '../server/prompt.ts';
 import { defaultPreferences, tokenLabel } from '../shared/workbench.ts';
 import { draftTextTokens } from '../shared/tokenizer.ts';
@@ -23,7 +23,7 @@ const input = {
   model: 'gpt-6.2-sol' as const,
 };
 
-test('new-chat estimate counts the same initial instructions, plugin manifest and single tool as the SDK request', async (t) => {
+test('new-chat estimate counts the same initial instructions, plugin descriptions and complete tool definitions as the SDK request', async (t) => {
   const db = new Store(':memory:');
   t.after(() => db.close());
   new ProviderEvents(db);
@@ -63,14 +63,19 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
     projected = projectContext(home.next!, input.model, home.max, cost);
   assert.ok(
     home.used > 1000 &&
-      projected.setup.system > 900 &&
+      projected.setup.system > 200 &&
       projected.setup.tools > 50 &&
       projected.setup.plugins > 0,
   );
   assert.equal(projected.setup.pluginCount, prefs.installed.length);
-  assert.deepEqual(projected.setup.toolNames, ['chooseDeliverable']);
+  const funcs = functionCatalog(db, prefs.installed);
+  assert.deepEqual(projected.setup.toolNames, [...funcs.map((t) => t.name), 'web_search']);
+  assert.ok(projected.setup.toolNames.includes('checkApp') && projected.setup.toolNames.includes('read'));
+  assert.ok(projected.setup.plugins > 90);
+  assert.equal(projected.parts.skills, projected.setup.plugins);
+
   assert.equal(projected.used, home.used + cost.text);
-  assert.equal(windowPercent(projected.used, 400000).used, '0.3%');
+  assert.equal(windowPercent(projected.used, 400000).pct, (projected.used * 100) / 400000);
   const id = db.admit(owner, p.id, input),
     r = db.pending()[0];
   assert.equal(db.contextMeter(p.id, prefs, input.model).used, projected.used);
@@ -88,14 +93,7 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
             sections: {
               instructions: '<instructions>\n' + agentInstructions(prefs.installed) + '\n</instructions>',
             },
-            toolsAdded: [
-              routingTool,
-              {
-                name: 'otherPhase',
-                description: 'Not offered in routing',
-                parameters: { type: 'object', properties: {} },
-              },
-            ],
+            toolsAdded: funcs,
             timestamp: 1,
           },
           { role: 'user', content: [{ type: 'text', text: originalText }], timestamp: 2 },
@@ -106,11 +104,21 @@ test('new-chat estimate counts the same initial instructions, plugin manifest an
         reasoning: 'high',
         onPayload: (raw) => {
           const { body } = prepareRequest(db, r, raw as Record<string, unknown>);
+          const rawFns = (
+            raw as {
+              tools: { type: string; name: string; description: string; parameters: { type: string } }[];
+            }
+          ).tools;
+          assert.equal(rawFns.length, funcs.length);
+          assert.ok(rawFns.every((t) => t.description && t.parameters.type === 'object'));
+          const actualTools = body.tools as { type: string; name?: string }[];
           assert.deepEqual(
-            (body.tools as { name: string }[]).map((x) => x.name),
-            ['chooseDeliverable'],
+            actualTools.filter((t) => t.type === 'function'),
+            rawFns,
           );
-          const example = initialRequest(input.model, prefs.installed, [], prompt);
+          assert.deepEqual(actualTools.at(-1), { type: 'web_search' });
+          assert.deepEqual(body.tool_choice, routingChoice(true));
+          const example = initialRequest(db, input.model, prefs.installed, [], prompt);
           const actualInput = JSON.stringify(body.input).replaceAll(
             id,
             '864b3d21-4a70-46b9-a382-cd761e90fb54',

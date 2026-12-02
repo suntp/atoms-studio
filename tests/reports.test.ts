@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { routingChoice } from '../server/tool-catalog.ts';
 import { decide, newDelivery, reportingWindow } from '../server/delivery.ts';
 import { prepareRequest } from '../server/agent-request.ts';
 import { checkReport, renderReport, reportReferences, type AnalysisReport } from '../server/reports.ts';
@@ -36,7 +37,7 @@ test('report delivery takes two distinct evidence passes then requires publicati
       undefined,
       searches,
     );
-  assert.deepEqual(next().tool_choice, { type: 'function', name: 'chooseDeliverable' });
+  assert.deepEqual(next().tool_choice, routingChoice(true));
   settle(0);
   const initial = db.delivery(work())!;
   const route = decide(initial, 'analysis_report', 'default', ['核对里程碑', '查找独立评测'], true);
@@ -87,7 +88,13 @@ test('structured reports cite the collected evidence and render one checked, nav
   assert.ok(artifact.html.includes('id="ref-S1"'));
   assert.ok(markdown.includes('[S1](<https://example.org/record>)'));
   assert.deepEqual(
-    diagnose({ title: '静态介绍', summary: '简介', html: '<article lang="zh-CN" dir="ltr">内容</article>', css: '', js: '' }),
+    diagnose({
+      title: '静态介绍',
+      summary: '简介',
+      html: '<article lang="zh-CN" dir="ltr">内容</article>',
+      css: '',
+      js: '',
+    }),
     [],
   );
 });

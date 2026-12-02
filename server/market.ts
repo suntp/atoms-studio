@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { skillMetadata } from './skill-metadata.ts';
 import { PublicError } from './config.ts';
 import {
   officialMarket,
@@ -171,8 +172,7 @@ export async function remoteDocs(repo: string, plugin: string): Promise<SkillDoc
         .update(repo + '/' + plugin + '/' + file)
         .digest('hex')
         .slice(0, 32),
-      name,
-      description: String(entry!.description || '').slice(0, 350),
+      ...skillMetadata(doc, { name, description: String(entry!.description || '').slice(0, 1024) }),
       instructions: doc,
     };
   }
@@ -254,6 +254,27 @@ export class MarketStore {
         )
         .run(owner, repo, Number(enable));
   }
+  refreshImportedMetadata() {
+    const update = this.db.prepare(
+      'UPDATE visitor_skills SET name=?,description=?,manual_only=? WHERE owner=? AND id=?',
+    );
+    const rows = this.db
+      .prepare('SELECT owner,id,name,description,instructions,source FROM visitor_skills')
+      .all();
+    for (const row of rows) {
+      const meta = skillMetadata(String(row.instructions), {
+        name: String(row.name),
+        description: String(row.description),
+      });
+      update.run(
+        row.source === 'custom' ? row.name : meta.name,
+        row.source === 'custom' ? row.description : meta.description,
+        Number(meta.disableModelInvocation),
+        row.owner,
+        row.id,
+      );
+    }
+  }
   skills(owner: string): InstalledSkill[] {
     return this.db
       .prepare(
@@ -277,40 +298,41 @@ export class MarketStore {
       !skill.instructions.trim() ||
       skill.instructions.length > 35000 ||
       typeof skill.description !== 'string' ||
-      skill.description.length > 650
+      skill.description.length > 1024
     )
       throw new PublicError(400, '请填写短名称、说明和最多 35,000 字符的技能指令。');
-    const all = this.skills(owner),
-      old = all.find((x) => x.id === skill.id);
+    const old = this.db
+      .prepare('SELECT source FROM visitor_skills WHERE owner=? AND id=?')
+      .get(owner, skill.id);
     if (old && old.source !== source) throw new PublicError(409, '技能来源不匹配。');
-    if (!old && all.length >= 32) throw new PublicError(429, '最多保存 32 个自选技能。');
-    const chars = all
-      .filter((x) => x.id !== skill.id && x.enabled)
-      .reduce((a, v) => a + v.instructions.length, 0);
-    if ((old?.enabled ?? true) && chars + skill.instructions.length > 64000)
-      throw new PublicError(413, '启用技能合计超过 64,000 字符，请先停用部分技能。');
+    if (
+      !old &&
+      Number(this.db.prepare('SELECT count(*) AS n FROM visitor_skills WHERE owner=?').get(owner)?.n) >= 32
+    )
+      throw new PublicError(429, '最多保存 32 个自选技能。');
     this.db
       .prepare(
-        'INSERT INTO visitor_skills(owner,id,name,description,instructions,source) VALUES(?,?,?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET name=excluded.name,description=excluded.description,instructions=excluded.instructions',
+        'INSERT INTO visitor_skills(owner,id,name,description,instructions,source,manual_only) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET name=excluded.name,description=excluded.description,instructions=excluded.instructions,manual_only=excluded.manual_only',
       )
-      .run(owner, skill.id, skill.name.trim(), skill.description.trim(), skill.instructions.trim(), source);
+      .run(
+        owner,
+        skill.id,
+        skill.name.trim(),
+        skill.description.trim(),
+        skill.instructions.trim(),
+        source,
+        Number(skillMetadata(skill.instructions, skill).disableModelInvocation),
+      );
   }
   change(owner: string, id: string, action: unknown) {
     if (action === 'remove') {
       this.db.prepare('DELETE FROM visitor_skills WHERE owner=? AND id=?').run(owner, id);
       return;
     }
-    const all = this.skills(owner),
-      old = all.find((v) => v.id === id);
-    if (!old) throw new PublicError(404, '找不到技能。');
     if (action !== 'enable' && action !== 'disable') throw new PublicError(400, '未知插件操作。');
-    if (
-      action === 'enable' &&
-      all.filter((s) => s.enabled || s.id === id).reduce((n, s) => n + s.instructions.length, 0) > 64000
-    )
-      throw new PublicError(413, '启用技能合计超过 64,000 字符。');
-    this.db
+    const changed = this.db
       .prepare('UPDATE visitor_skills SET enabled=? WHERE owner=? AND id=?')
       .run(Number(action === 'enable'), owner, id);
+    if (!changed.changes) throw new PublicError(404, '找不到技能。');
   }
 }

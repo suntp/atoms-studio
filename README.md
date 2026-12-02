@@ -98,3 +98,7 @@ CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm
 生产环境用 `docker build -t atoms-preview-verifier ./verifier` 构建独立镜像。Railway VM 的部署使用 [启动复测容器](deploy/railway-vm/start-verifier.sh)，为浏览器容器单独限制内存、CPU 和进程数，关闭容器网络。浏览器容器只挂载 IPC 目录，Web 容器启动时将相同目录挂载到 `/ipc`（只读），设置 `VERIFIER_SOCKET=/ipc/preview.sock`。模型凭证和项目数据库留在 Web 服务。复测使用独立状态副本。支持检查选中元素的文字、样式、布局与一次点按后的可见效果，复杂的多步流程可继续用手机验收。
 
 在对话框按 Enter 发送，Shift+Enter 换行。执行中的「立即发送」会把补充保存到当前运行并在下一次模型调用时纳入，已发出的模型请求会先结束。「加入队列」按顺序开下一轮。上下文浮层按已用 tokens 显示构成，缓存命中率按本会话实报输入加权。模型设置可以查看当前访客的新会话输入示例，包括提示词、工具和启用技能。
+
+首轮在开发者消息中列出已启用插件和技能的名称、描述。工具注册与请求预览共用一套定义，Responses 的 `tools` 包含当前 Agent 具备的完整工具声明，`tool_choice` 指定该步骤可以调用的工具。模型需要某个技能时才调用 Pi 的 `read` 工具，其完整操作说明作为工具结果进入当前任务。安装后的技能修订会用于新任务，已接收任务保留提交时的版本。
+
+技能发现使用 `@earendil-works/pi-coding-agent@1.7.0` 的 `loadSkills`（显式内置目录）及 `parseFrontmatter`（市场文件）。`formatSkillsForPrompt` 将名称、描述和虚拟读取位置写入 `<available_skills>`。原生 `createReadTool` 的存储适配器按任务读取已冻结的 SKILL.md，保留 Pi 的行号和分段读取行为。项目工具通过 Pi Durable 注册，Pi AI 负责把实际已注册的完整定义序列化为模型请求。[Pi Skills](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/skills.md)

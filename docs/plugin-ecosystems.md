@@ -2,7 +2,7 @@
 
 | 生态 | 官方机制 | Atoms Studio 的取舍 |
 | --- | --- | --- |
-| Pi | pi-ai 提供模型适配。Pi Coding Agent 的 package 可以分发扩展、技能、提示模板和主题。Pi Durable 的扩展可以注册工具和生命周期钩子。 | 继续使用 Pi Durable，多轮运行仅加载本次访客启用的工具扩展。[Pi Packages](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md) · [Pi Durable](https://github.com/earendil-works/pi/tree/v1.7.0/packages/durable) |
+| Pi | pi-ai 提供模型适配。Pi Coding Agent 的 package 可以分发扩展、技能、提示模板和主题。Pi Durable 的扩展可以注册工具和生命周期钩子。 | Pi Coding Agent 1.7.0 负责发现技能、格式化目录和执行原生 read，Pi Durable 1.7.0 注册并执行本任务启用的工具扩展。[Pi Packages](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md) · [Pi Durable](https://github.com/earendil-works/pi/tree/v1.7.0/packages/durable) |
 | DeepSeek Harness | 基于 Cordis，将会话、模型、工具等服务拆成可组合插件。插件可以声明所依赖的服务。 | 模型适配、工具实现和权限归属分开，工具始终从宿主获得当前项目身份。[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) |
 | Codex | 插件将工作流技能、连接器和工具打包分发。自动化有自己的计划、提示和结果。 | 在市场显示插件功能，定时任务把结果交回创建时选择的会话。[Codex 插件](https://learn.chatgpt.com/docs/plugins) · [Codex 自动化](https://developers.openai.com/codex/app/automations/) |
 | ZCode | 市场展示官方、社区和额外来源，安装后集中管理；插件可携带技能、命令和 MCP 服务。 | 提供搜索、安装、移除和已安装状态。公开演示同时提供内置工具、访客自定义技能和 GitHub 市场。[ZCode 插件市场](https://zcode.z.ai/cn/docs/plugin) |
@@ -26,6 +26,6 @@
 
 ## 市场兼容性
 
-默认连接 Anthropic 维护的 Claude Code 插件市场。可连接其他公开 GitHub 市场、检索插件、预览能导入的 SKILL.md、安装或停用技能，也可自己编写技能。安装时保存指令快照，每次消息提交时冻结启用配置。外部插件的 MCP 服务、宿主命令、代理和生命周期钩子需要各自的运行时；目录会报告没有兼容技能的条目。插件页面参考 VS Code 扩展视图的搜索和已安装管理方式。[官方目录](https://github.com/anthropics/claude-plugins-official) · [清单格式](https://code.claude.com/docs/en/plugins/create-marketplace) · [VS Code 扩展视图](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace)
+默认连接 Anthropic 维护的 Claude Code 插件市场。可连接其他公开 GitHub 市场、检索插件、预览能导入的 SKILL.md、安装或停用技能，也可自己编写技能。安装时保存指令快照，每次消息提交时冻结启用配置。Agent 首轮只接收插件和技能的名称与描述，完整技能文件在调用 Pi 的 `read` 工具 时进入工具结果。已包含 YAML 元数据的社区技能使用该技能自己的名称与描述。外部插件的 MCP 服务、宿主命令、代理和生命周期钩子需要各自的运行时；目录会报告没有兼容技能的条目。插件页面参考 VS Code 扩展视图的搜索和已安装管理方式。[官方目录](https://github.com/anthropics/claude-plugins-official) · [清单格式](https://code.claude.com/docs/en/plugins/create-marketplace) · [VS Code 扩展视图](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace)
 
 Grok 的官方目录使用 `.grok-plugin/marketplace.json`，本地来源使用 `type: local` 和插件目录，远程来源可固定到提交 SHA。工作台支持浏览两种来源并导入 SKILL.md，在「市场来源」中填入 `xai-org/plugin-marketplace` 即可连接。[xAI 官方市场](https://github.com/xai-org/plugin-marketplace)

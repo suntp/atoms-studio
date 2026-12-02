@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Store } from '../server/store.ts';
+import { routingChoice } from '../server/tool-catalog.ts';
 import { config } from '../server/config.ts';
 import { prepareRequest } from '../server/agent-request.ts';
 import { catalogEntries, remoteDocs } from '../server/market.ts';
@@ -40,6 +41,7 @@ test('the seventeenth task can run; visitor and site reservations are reported a
     spent = usage.days[0].cost;
   assert.equal(usage.remaining, Math.min(guest - spent, site - spent));
   config.visitorMicros = spent;
+  assert.throws(() => db.admit(owner, p, { ...request, requestId: 'exhausted', enqueue: true }), /访客今日/);
   assert.throws(() => db.reserve(r, 20, false, 0, phase), /访客今日/);
   config.visitorMicros = guest;
   config.dailyMicros = spent;
@@ -73,7 +75,7 @@ test('immediate input revises the active request and invalidates a stale result 
   assert.equal(db.document(p, 'brief.txt').text, '配色使用蓝色。');
   assert.equal(db.run(owner, r.id).guidance?.[0].attempt, null);
   const payload = next();
-  assert.equal((payload.tool_choice as { name: string }).name, 'chooseDeliverable');
+  assert.deepEqual(payload.tool_choice, routingChoice(true));
   assert.match(JSON.stringify((payload.input as unknown[]).at(-1)), /改为新版/);
   assert.match(JSON.stringify(payload.input), /配色使用蓝色/);
   assert.equal(db.run(owner, r.id).guidance?.[0].attempt, 2);

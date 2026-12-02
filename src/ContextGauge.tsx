@@ -189,7 +189,14 @@ export function ContextGauge({
             </span>
             <span className="ctx-legend" aria-label="按已用上下文的估算占比">
               {categories.map((c) => (
-                <span key={c.key} title={(parts?.[c.key] ?? 0).toLocaleString() + ' 个估算 tokens'}>
+                <span
+                  key={c.key}
+                  title={
+                    (c.key === 'skills' ? '插件和技能目录，以及本轮已读取的正文 · ' : '') +
+                    (parts?.[c.key] ?? 0).toLocaleString() +
+                    ' 个估算 tokens'
+                  }
+                >
                   <i style={{ background: c.color }} />
                   {c.label}
                   <em>{total && parts ? windowPercent(parts[c.key], total).used : '—'}</em>

@@ -19,17 +19,36 @@ export function payloadTokens(body: unknown) {
 }
 // Count text blocks as the model sees them. Escaping transport JSON a second time would inflate
 // code snippets and histories containing quotes and newlines.
+function isSkillRead(raw: string) {
+  try {
+    return /^\/atoms\/skills\/(?:builtin|installed)\/[\w-]+\/SKILL\.md$/.test(JSON.parse(raw).path);
+  } catch {
+    return false;
+  }
+}
 export function measureModelInput(
-  body: { instructions?: unknown; input?: unknown; tools?: unknown },
+  body: { instructions?: unknown; input?: unknown; tools?: unknown; tool_choice?: unknown },
   sections?: { skills: string; plugins: string },
 ) {
   const instructions = typeof body.instructions === 'string' ? countText(body.instructions) : 0;
   const tools = Array.isArray(body.tools) && body.tools.length ? countText(JSON.stringify(body.tools)) : 0;
   let setup = instructions + tools,
-    total = setup,
+    total = setup + (body.tool_choice ? countText(JSON.stringify(body.tool_choice)) : 0),
     systemText = instructions,
     messageText = 0;
   const input = Array.isArray(body.input) ? body.input : body.input == null ? [] : [body.input];
+  const skillCalls = new Set(
+    input
+      .filter(
+        (i) =>
+          i?.type === 'function_call' &&
+          i.name === 'read' &&
+          typeof i.arguments === 'string' &&
+          isSkillRead(i.arguments),
+      )
+      .map((i) => i.call_id),
+  );
+  let loadedSkillTokens = 0;
   for (const item of input) {
     let content = 0;
     const structure = JSON.stringify(item, (key, value) => {
@@ -49,7 +68,9 @@ export function measureModelInput(
     if (item?.role === 'system' || item?.role === 'developer') {
       setup += tokens;
       systemText += content;
-    } else messageText += content;
+    } else if (item?.type === 'function_call_output' && skillCalls.has(item.call_id))
+      loadedSkillTokens += content;
+    else messageText += content;
   }
   const skills = Math.min(systemText, sections?.skills ? countText(sections.skills) : 0);
   const plugins = Math.min(systemText - skills, sections?.plugins ? countText(sections.plugins) : 0);
@@ -60,10 +81,10 @@ export function measureModelInput(
   const parts: ContextParts = {
     tools: tools - mcp,
     mcp,
-    skills,
+    skills: skills + plugins + loadedSkillTokens,
     system,
     messages: messageText,
-    other: total - tools - skills - system - messageText,
+    other: total - tools - skills - plugins - loadedSkillTokens - system - messageText,
   };
   return { total, setup, tools, parts };
 }

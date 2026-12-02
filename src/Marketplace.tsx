@@ -432,7 +432,7 @@ export function Marketplace({
                 <label>
                   功能说明
                   <input
-                    maxLength={650}
+                    maxLength={1024}
                     value={editor.description}
                     onChange={(e) => setEditor({ ...editor, description: e.target.value })}
                   />

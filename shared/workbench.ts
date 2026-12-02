@@ -79,7 +79,7 @@ export const defaultPreferences = (): Preferences => ({
   },
   installed: plugins.filter((p) => p.id !== 'statistics').map((p) => p.id),
 });
-export type AgentSkill = { id: string; name: string; description: string; instructions: string };
+export type AgentSkill = { id: string; name: string; description: string; disableModelInvocation?: boolean };
 export type Profile = ModelPolicy & { installed: PluginId[]; skills?: AgentSkill[] };
 export type LinkSource = { title: string; url: string };
 export type Question = { question: string; options: string[] };

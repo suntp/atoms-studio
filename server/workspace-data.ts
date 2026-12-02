@@ -127,10 +127,17 @@ export class WorkspaceData {
     if (!row) throw new PublicError(404, '访客不存在。');
     const v = JSON.parse(String(row.prefs));
     const prefs = v.models ? cleanPrefs(v) : defaultPreferences();
-    const skills = this.market
-      .skills(owner)
-      .filter((s) => s.enabled)
-      .map(({ id, name, description, instructions }) => ({ id, name, description, instructions }));
+    const skills = this.db
+      .prepare(
+        'SELECT id,name,description,manual_only AS disableModelInvocation FROM visitor_skills WHERE owner=? AND enabled=1 ORDER BY name,id',
+      )
+      .all(owner)
+      .map((row) => ({
+        id: String(row.id),
+        name: String(row.name),
+        description: String(row.description),
+        ...(row.disableModelInvocation ? { disableModelInvocation: true } : {}),
+      }));
     return skills.length ? { ...prefs, skills } : prefs;
   }
   savePreferences(owner: string, v: unknown) {

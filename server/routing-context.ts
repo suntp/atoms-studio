@@ -4,8 +4,11 @@ import { envelopeBody, type NextContext, type RouteSetup } from '../shared/conte
 import type { ModelId } from '../shared/types.ts';
 import type { PluginId, AgentSkill } from '../shared/workbench.ts';
 import { providerModels } from './config.ts';
-import { classifyInstructions, routingTool } from './delivery.ts';
-import { agentInstructions, instructions, pluginManifest, skillGuidance, runPrompt } from './prompt.ts';
+import { classifyInstructions } from './delivery.ts';
+import { functionCatalog, routingChoice } from './tool-catalog.ts';
+import { agentInstructions, instructions, runPrompt } from './prompt.ts';
+import { skillPrompt } from './skills.ts';
+import type { Store } from './store.ts';
 import { countText, measureModelInput } from './tokens.ts';
 
 // The run UUID is assigned at submission. Only its tokenization can vary for an otherwise identical new chat.
@@ -13,6 +16,7 @@ const sampleRun = '864b3d21-4a70-46b9-a382-cd761e90fb54';
 const cached = new Map<string, NextContext['setup']>();
 
 export function initialRequest(
+  db: Store,
   modelId: ModelId,
   installed: PluginId[],
   skills: AgentSkill[] = [],
@@ -32,9 +36,10 @@ export function initialRequest(
           role: 'system',
           content: '',
           sections: {
-            instructions: '<instructions>\n' + agentInstructions(installed, skills) + '\n</instructions>',
+            instructions:
+              '<instructions>\n' + agentInstructions(installed, skills, request) + '\n</instructions>',
           },
-          toolsAdded: [routingTool],
+          toolsAdded: functionCatalog(db, installed),
           timestamp: 0,
         },
         {
@@ -58,20 +63,26 @@ export function initialRequest(
   return {
     model: modelId,
     instructions: classifyInstructions,
-    tools: requestTools,
+    tools: [...requestTools, ...(installed.includes('search') ? [{ type: 'web_search' as const }] : [])],
     input,
-    tool_choice: { type: 'function', name: routingTool.name },
+    tool_choice: routingChoice(!!(installed.length || skills.length)),
     store: false,
     parallel_tool_calls: false,
     reasoning: { effort: 'low' },
     max_output_tokens: 1024,
   };
 }
-function routingSetup(modelId: ModelId, installed: PluginId[], skills: AgentSkill[] = []): RouteSetup {
+function routingSetup(
+  db: Store,
+  modelId: ModelId,
+  installed: PluginId[],
+  skills: AgentSkill[] = [],
+): RouteSetup {
   const system = countText(instructions) + countText(classifyInstructions);
-  const plugins = countText(pluginManifest(installed));
-  const skillTokens = countText(skillGuidance(skills));
-  const { total, tools } = measureModelInput(initialRequest(modelId, installed, skills));
+  const plugins = countText(skillPrompt(installed));
+  const skillTokens = Math.max(0, countText(skillPrompt(installed, skills)) - plugins);
+  const request = initialRequest(db, modelId, installed, skills);
+  const { total, tools } = measureModelInput(request);
   return {
     system,
     skillTokens,
@@ -79,17 +90,21 @@ function routingSetup(modelId: ModelId, installed: PluginId[], skills: AgentSkil
     plugins,
     tools,
     framing: total - system - plugins - tools - skillTokens,
-    toolNames: [routingTool.name],
+    toolNames: request.tools.map((t) => ('name' in t ? String(t.name) : t.type)),
     pluginCount: installed.length,
   };
 }
-export function routingSetups(installed: PluginId[], skills: AgentSkill[] = []): NextContext['setup'] {
+export function routingSetups(
+  db: Store,
+  installed: PluginId[],
+  skills: AgentSkill[] = [],
+): NextContext['setup'] {
   const key = JSON.stringify([installed, skills]);
   const saved = cached.get(key);
   if (saved) return saved;
   const setup = {
-    'gpt-6.2-sol': routingSetup('gpt-6.2-sol', installed, skills),
-    'gpt-6.2-astra': routingSetup('gpt-6.2-astra', installed, skills),
+    'gpt-6.2-sol': routingSetup(db, 'gpt-6.2-sol', installed, skills),
+    'gpt-6.2-astra': routingSetup(db, 'gpt-6.2-astra', installed, skills),
   };
   if (cached.size >= 32) cached.delete(cached.keys().next().value!);
   cached.set(key, setup);

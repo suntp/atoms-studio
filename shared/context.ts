@@ -68,9 +68,9 @@ export function projectContext(
   const parts: ContextParts = {
     tools: setup.tools,
     mcp: 0,
-    skills: setup.skillTokens ?? 0,
+    skills: setup.plugins + (setup.skillTokens ?? 0),
     system: setup.system,
-    other: setup.plugins + setup.framing,
+    other: setup.framing,
     messages: retained + draftTokens,
   };
   return { used, setup, retained, turns, draftTokens, parts };
