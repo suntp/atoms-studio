@@ -144,7 +144,9 @@ export function ContextGauge({
           if (e.key === 'Escape') setTip(false);
         }}
         onMouseEnter={() => setTip(true)}
-        onMouseLeave={() => setTip(false)}
+        onMouseLeave={(e) => {
+          if (document.activeElement !== e.currentTarget) setTip(false);
+        }}
         onFocus={() => setTip(true)}
         onBlur={() => setTip(false)}
       >
