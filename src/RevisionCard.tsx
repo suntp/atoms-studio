@@ -66,7 +66,7 @@ export function AgentCard({
           {a.evidence.clicked && <p>已执行点按</p>}
         </details>
       )}
-      {verify && (a.reason || error) && <p className="agent-reason">{a.reason || error}</p>}
+      {((verify && a.reason) || error) && <p className="agent-reason">{(verify && a.reason) || error}</p>}
     </section>
   );
 }

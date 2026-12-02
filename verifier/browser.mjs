@@ -19,6 +19,7 @@ async function trial(browser, doc, input) {
     serviceWorkers: 'block',
     offline: true,
     hasTouch: true,
+    isMobile: true,
     acceptDownloads: false,
   });
   try {
@@ -26,7 +27,7 @@ async function trial(browser, doc, input) {
     const page = await context.newPage();
     page.setDefaultTimeout(3500);
     await page.setContent(
-      '<style>*{box-sizing:border-box}body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style>',
+      '<meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style>',
     );
     await page.evaluate(
       ({ doc, initial }) => {

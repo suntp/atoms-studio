@@ -60,6 +60,7 @@ test('one authorized review queues two linked agents once even after promotion; 
   );
   db.revisions.submit(db, phone, id, body);
   const build = db.pending()[0];
+  db.submission(build.id, 8);
   db.revisions.tool(build.id, 'b1', 'readVersion');
   db.reserve(build, 200);
   db.settleAttempt(build, model, { input: 20, output: 5, cacheRead: 0, cacheWrite: 0 }, false);
@@ -70,6 +71,8 @@ test('one authorized review queues two linked agents once even after promotion; 
   const verify = db.pending()[0];
   assert.equal(db.runHistory(owner, p).items.length, 3);
   assert.throws(() => db.revisions.submit(db, phone, id, { ...body, note: '另一项修改' }));
+  db.submission(verify.id, 8);
+  assert.equal(db.revisions.ticket(verify.id)?.submission, 8);
   const cards = db.revisions.latest(p);
   assert.deepEqual(
     cards.map((x) => x.agent.role),

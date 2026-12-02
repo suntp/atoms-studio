@@ -54,7 +54,7 @@ npm start
 - **工具与模型**　Pi 的 OpenAI provider 调用 Responses API。项目提供 `readVersion` 读取基线、`checkApp` 校验候选和 `commitApp` 事务提交。工具参数使用 Pi Schema，HTML 经 parse5 检查，JavaScript 经 Acorn 解析。每轮最多八次模型调用，包含一次候选修订机会。没有成功提交的运行保留失败记录和原版本。
 - **会话与记忆**　每个访客拥有独立项目，每个项目对应一个 Pi conversation。历史需求、回复摘要和每次工具阶段可回看。新一轮在所选窗口内保留近期对话，附上当前需求和附件，并按需读取基线源码。Pi 保留本轮完整工具交互。长项目可扩展为可编辑需求摘要。
 - **预览与数据**　生成代码在带 CSP 的 sandbox iframe 运行。应用通过固定的 MessageChannel 接口读取、按修订号写入自己的 JSON 状态；模型无法获得宿主文件系统或命令行工具。版本提交同时复制上一版状态，过期写入返回 409。
-- **产品边界**　适合投票器、书单、费用跟踪等单页工具。多人账户管理、自定义后端及第三方服务接入留作后续扩展。普通请求由项目 Agent 处理；手机修订任务串联构建 Agent 和独立验收 Agent。不同项目最多两个并发，同一项目内顺序执行。
+- **产品边界**　适合投票器、书单、费用跟踪等单页工具。多人账户管理、自定义后端及第三方服务接入留作后续扩展。普通请求由项目 Agent 处理，手机修订任务串联构建 Agent 和独立验收 Agent。不同项目最多两个并发，同一项目内顺序执行。
 
 ## 存储与部署
 
@@ -89,10 +89,10 @@ Railway VM 在空闲后可能休眠。当前部署将仓库的启动脚本安装
 Web 通过 `VERIFIER_SOCKET` 连接同机 Unix socket。在本机启动复测服务时，先在仅本人可访问的目录设定 socket 路径，安装服务依赖，再指向已安装的 Chrome 或 Chromium。Web 和复测服务使用同一路径。
 
 ```sh
-mkdir -p -m 700 ./data/verification
-export VERIFIER_SOCKET="$PWD/data/verification/preview.sock"
+mkdir -p -m 700 "${TMPDIR:-/tmp}/atoms-verifier-$(id -u)"
+export VERIFIER_SOCKET="${TMPDIR:-/tmp}/atoms-verifier-$(id -u)/preview.sock"
 npm ci --prefix verifier
 CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm --prefix verifier start
 ```
 
-生产环境用 `docker build -t atoms-preview-verifier ./verifier` 构建独立镜像。Railway VM 的部署使用 [启动复测容器](deploy/railway-vm/start-verifier.sh)，为浏览器容器单独限制内存、CPU 和进程数，关闭容器网络。浏览器容器只挂载 IPC 目录，模型凭证和项目数据库留在 Web 服务。复测使用独立状态副本。支持检查选中元素的文字、样式、布局与一次点按后的可见效果，复杂的多步流程可继续用手机验收。
+生产环境用 `docker build -t atoms-preview-verifier ./verifier` 构建独立镜像。Railway VM 的部署使用 [启动复测容器](deploy/railway-vm/start-verifier.sh)，为浏览器容器单独限制内存、CPU 和进程数，关闭容器网络。浏览器容器只挂载 IPC 目录，Web 容器启动时将相同目录挂载到 `/ipc`（只读），设置 `VERIFIER_SOCKET=/ipc/preview.sock`。模型凭证和项目数据库留在 Web 服务。复测使用独立状态副本。支持检查选中元素的文字、样式、布局与一次点按后的可见效果，复杂的多步流程可继续用手机验收。

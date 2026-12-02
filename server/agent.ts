@@ -94,6 +94,7 @@ function extensions(db: Store, events: ProviderEvents, scope?: string) {
       db.revisions.tool(r.id, api.callId, 'readVersion');
       db.trace(r.id, 'read', '已读取项目基线', 'generating');
       if (!base) return { output: toolText({ initial: true }) };
+      if (db.revisions.ticket(r.id)) part = 'all';
       if (base.source) {
         const files = applicationFiles(base.source);
         if (part === 'all')
@@ -316,7 +317,8 @@ export async function createWorker(db: Store) {
         if (verifying) db.revisions.conversation(r.id, conversation.id);
         else db.conversation(r.projectId, conversation.id, isolated);
       }
-      if (r.submissionId === null) await conversation.configure(settings, ctx);
+      const submissionId = verifying ? ticket.submission : r.submissionId;
+      if (submissionId === null) await conversation.configure(settings, ctx);
       const files = verifying ? [] : db.uploads(r.id);
       const prompt = runPrompt(
         r.id,
@@ -339,8 +341,8 @@ export async function createWorker(db: Store) {
         ),
       ];
       const submission =
-        (r.submissionId !== null
-          ? await harness.submission(r.submissionId as Parameters<typeof harness.submission>[0], ctx)
+        (submissionId !== null
+          ? await harness.submission(submissionId as Parameters<typeof harness.submission>[0], ctx)
           : undefined) ?? (await conversation.submit({ type: 'input', content, requestId: r.id }, ctx));
       db.submission(r.id, submission.id);
       let finished = await submission.wait(ctx);

@@ -155,6 +155,11 @@ export class Store {
         this.db.exec(readFileSync(new URL('./migrate-v6.sql', import.meta.url), 'utf8'));
         this.db.exec('PRAGMA user_version=6');
       });
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 6)
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v7.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=7');
+      });
   }
   close() {
     this.db.close();
@@ -575,6 +580,8 @@ export class Store {
     });
   }
   submission(id: string, sub: number) {
+    // Every verifier has its own Pi database; its local ID can match another run in this project.
+    if (this.exec('UPDATE revision_tasks SET submission_id=? WHERE verify_id=?', sub, id).changes) return;
     this.exec('UPDATE runs SET agent_submission_id=? WHERE id=?', sub, id);
   }
   trace(id: string, key: string, label: string, status?: Run['status']) {

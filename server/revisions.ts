@@ -28,13 +28,14 @@ type Ticket = {
   width: number;
   height: number;
   conversation: number | null;
+  submission: number | null;
   replay: string | null;
   result: ReviewResult | null;
   reason: string | null;
 };
 const ticketQuery = `SELECT t.build_id AS build,t.verify_id AS verify,t.source_id AS source,t.project_id AS project,
  p.visitor_id AS owner,v.id AS candidate,b.version_no AS base,v.version_no AS number,
- t.input_json AS input,t.note,t.width,t.height,t.conversation_id AS conversation,t.replay_json AS replay,t.result,t.reason
+ t.input_json AS input,t.note,t.width,t.height,t.conversation_id AS conversation,t.submission_id AS submission,t.replay_json AS replay,t.result,t.reason
  FROM revision_tasks t JOIN projects p ON p.id=t.project_id JOIN versions b ON b.id=t.source_id LEFT JOIN versions v ON v.run_id=t.build_id`;
 type PhoneFeedback = Partial<
   Record<
