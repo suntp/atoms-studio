@@ -1,4 +1,4 @@
-// The web service sends two locally generated srcdocs over a private Unix socket.
+// The web service sends isolated preview srcdocs over a private Unix socket.
 import { createServer } from 'node:http';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import { chromium } from 'playwright-core';
@@ -11,9 +11,9 @@ try {
   if (e.code !== 'ENOENT') throw e;
 }
 const executablePath = process.env.CHROMIUM_PATH;
-const maxBytes = 900_000;
+const maxBytes = 1_150_000;
 
-async function trial(browser, doc, input) {
+async function trial(browser, doc, input, mountOnly = false) {
   const context = await browser.newContext({
     viewport: { width: input.width, height: input.height },
     serviceWorkers: 'block',
@@ -43,10 +43,13 @@ async function trial(browser, doc, input) {
           channel = new MessageChannel();
         frame.sandbox = 'allow-scripts allow-forms';
         let state = { value: initial, rev: 0 };
-        window.trial = { ready: false, errors: 0 };
+        window.trial = { ready: false, errors: 0, error: '' };
         channel.port1.onmessage = ({ data: m }) => {
           if (m.type === 'booted') window.trial.ready = true;
-          if (m.type === 'runtime-error') window.trial.errors++;
+          if (m.type === 'runtime-error') {
+            window.trial.errors++;
+            window.trial.error = String(m.message || '').slice(0, 160);
+          }
           if (m.type !== 'request') return;
           let error;
           if (m.op === 'save') {
@@ -70,6 +73,21 @@ async function trial(browser, doc, input) {
       frame.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
       );
+    if (mountOnly) {
+      let mounted = false;
+      try {
+        await frame.waitForFunction((selector) => {
+          const root = document.querySelector(selector);
+          return !!(root?.firstElementChild || root?.textContent?.trim());
+        }, input.selector);
+        await settle();
+        mounted = true;
+      } catch {
+        // The candidate never rendered, or the isolated frame became unavailable.
+      }
+      const { errors, error } = await page.evaluate(() => window.trial);
+      return { mounted: mounted && !errors, error };
+    }
     await settle();
     if ((await target.count()) === 1) await target.scrollIntoViewIfNeeded({ timeout: 1300 }).catch(() => {});
     const read = () =>
@@ -137,7 +155,7 @@ async function trial(browser, doc, input) {
     await context.close();
   }
 }
-async function replay(input) {
+async function runBrowser(input, mountOnly) {
   const browser = await chromium.launch({
     executablePath,
     headless: true,
@@ -158,6 +176,7 @@ async function replay(input) {
   });
   const timer = setTimeout(() => void browser.close().catch(() => {}), 16500);
   try {
+    if (mountOnly) return await trial(browser, input.candidate, input, true);
     return {
       original: await trial(browser, input.original, input),
       candidate: await trial(browser, input.candidate, input),
@@ -170,7 +189,8 @@ async function replay(input) {
 let running = 0;
 const server = createServer(async (req, res) => {
   try {
-    if (req.method !== 'POST' || req.url !== '/replay') {
+    const mountOnly = req.url === '/mount';
+    if (req.method !== 'POST' || (!mountOnly && req.url !== '/replay')) {
       res.writeHead(404).end();
       return;
     }
@@ -190,9 +210,9 @@ const server = createServer(async (req, res) => {
     }
     const input = JSON.parse(Buffer.concat(chunks).toString());
     if (
-      !['original', 'candidate', 'selector'].every((k) => typeof input[k] === 'string') ||
+      !['candidate', 'selector'].every((k) => typeof input[k] === 'string') ||
       !['width', 'height'].every((k) => Number.isInteger(input[k]) && input[k] >= 1 && input[k] <= 4096) ||
-      !['click', 'inspect'].includes(input.action)
+      (!mountOnly && (typeof input.original !== 'string' || !['click', 'inspect'].includes(input.action)))
     ) {
       res.writeHead(400).end();
       return;
@@ -203,7 +223,7 @@ const server = createServer(async (req, res) => {
     }
     running++;
     try {
-      const result = await replay(input);
+      const result = await runBrowser(input, mountOnly);
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
     } finally {
       running--;

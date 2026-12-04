@@ -3,9 +3,18 @@ import { posix } from 'node:path';
 import { validEdits } from '../shared/visual.ts';
 import { build, type Loader } from 'esbuild';
 import type { Artifact, ProjectSource, SourceFile, VisualEdit } from '../shared/types.ts';
+import {
+  reactComponent,
+  reactEntry,
+  reactExportFiles,
+  reactMain,
+  reactPackages,
+  reactPage,
+  reactRuntimeGlobal,
+} from './react-template.ts';
 
 const visualLayer = readFileSync(new URL('../shared/visual-layer.js', import.meta.url), 'utf8');
-const pathPattern = /^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:html|css|js|ts|json)$/;
+const pathPattern = /^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:html|css|js|ts|tsx|json)$/;
 const entries = ['src/page.html', 'src/styles.css', 'src/main.ts'];
 const generated = new Set([
   'src/atoms/env.d.ts',
@@ -44,9 +53,19 @@ window.atoms = { state: {
 } };
 `;
 export function applicationFiles(source: ProjectSource) {
-  return source.files.filter((f) => pathPattern.test(f.path) && !generated.has(f.path));
+  return source.files.filter(
+    (f) =>
+      pathPattern.test(f.path) &&
+      !generated.has(f.path) &&
+      !(source.reactRuntime && (f.path === entries[0] || f.path === reactEntry)),
+  );
 }
-export function packSource(files: SourceFile[], edits: VisualEdit[] = [], classic = false): ProjectSource {
+export function packSource(
+  files: SourceFile[],
+  edits: VisualEdit[] = [],
+  classic = false,
+  reactRuntime?: string,
+): ProjectSource {
   const boot =
     [
       "import './storage.js';",
@@ -59,7 +78,7 @@ export function packSource(files: SourceFile[], edits: VisualEdit[] = [], classi
       'installVisualLayer(root, edits);',
       classic
         ? "import program from '../main.ts?raw';\nconst script = document.createElement('script');\nscript.textContent = program;\ndocument.body.append(script);"
-        : "void import('../main.ts');",
+        : `void import('../${reactRuntime ? 'main.tsx' : 'main.ts'}');`,
     ].join('\n') + '\n';
   const wrappers: SourceFile[] = [
     {
@@ -67,21 +86,25 @@ export function packSource(files: SourceFile[], edits: VisualEdit[] = [], classi
       content:
         '<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>Atoms App</title>\n  <style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif}button,input,select,textarea{font:inherit}</style>\n</head>\n<body>\n  <div id="app"></div>\n  <script type="module" src="./src/atoms/boot.js"></script>\n</body>\n</html>\n',
     },
-    {
-      path: 'package.json',
-      content:
-        JSON.stringify(
+    ...(reactRuntime
+      ? reactExportFiles
+      : [
           {
-            name: 'atoms-generated-app',
-            private: true,
-            type: 'module',
-            scripts: { dev: 'vite', build: 'vite build', preview: 'vite preview' },
-            devDependencies: { vite: '7.3.8' },
+            path: 'package.json',
+            content:
+              JSON.stringify(
+                {
+                  name: 'atoms-generated-app',
+                  private: true,
+                  type: 'module',
+                  scripts: { dev: 'vite', build: 'vite build', preview: 'vite preview' },
+                  devDependencies: { vite: '7.3.8' },
+                },
+                null,
+                2,
+              ) + '\n',
           },
-          null,
-          2,
-        ) + '\n',
-    },
+        ]),
     {
       path: 'tsconfig.json',
       content:
@@ -91,12 +114,13 @@ export function packSource(files: SourceFile[], edits: VisualEdit[] = [], classi
               target: 'ES2022',
               module: 'ESNext',
               moduleResolution: 'Bundler',
-              lib: ['ES2022', 'DOM'],
+              lib: ['ES2022', 'DOM', 'DOM.Iterable'],
               strict: true,
               allowJs: true,
               resolveJsonModule: true,
               noEmit: true,
               types: ['vite/client'],
+              ...(reactRuntime && { jsx: 'react-jsx', isolatedModules: true, allowImportingTsExtensions: true }),
             },
             include: ['src'],
           },
@@ -125,7 +149,7 @@ interface Window {
     { path: 'src/atoms/visual.js', content: 'export default ' + visualLayer },
     { path: 'src/atoms/visual-edits.json', content: JSON.stringify(edits, null, 2) + '\n' },
   ];
-  return { files: [...wrappers, ...files], edits };
+  return { files: [...wrappers, ...files], edits, ...(reactRuntime && { reactRuntime }) };
 }
 export function sourceOf(a: Artifact): ProjectSource {
   return (
@@ -150,6 +174,7 @@ export function versionSource(a: Artifact, project: string): ProjectSource {
 }
 export function withVisualEdits(source: ProjectSource, edits: VisualEdit[]): ProjectSource {
   return {
+    ...source,
     files: source.files.map((f) =>
       f.path === 'src/atoms/visual-edits.json' ? { ...f, content: JSON.stringify(edits, null, 2) + '\n' } : f,
     ),
@@ -170,7 +195,7 @@ export function validateSourceFiles(files: SourceFile[]) {
       throw Error(
         '不支持的源文件路径 ' +
           f.path.slice(0, 150) +
-          '。使用 src/page.html、src/styles.css、src/main.ts 或 src/ 下的本地 .ts/.js/.css/.html/.json 模块。',
+          '。使用 src/ 下的本地 .ts/.tsx/.js/.css/.html/.json 文件。',
       );
     }
     paths.add(f.path);
@@ -189,6 +214,7 @@ export async function compileProject(
   summary: string,
   files: SourceFile[],
   edits: VisualEdit[] = [],
+  reactRuntime?: string,
 ): Promise<Artifact> {
   validateSourceFiles(files);
   const overrides = files.find((f) => f.path === 'src/atoms/visual-edits.json');
@@ -196,10 +222,21 @@ export async function compileProject(
     edits = JSON.parse(overrides.content);
     files = files.filter((f) => f !== overrides);
   }
+  if (reactRuntime) {
+    // The host owns the mount and bootstrap. The builder supplies the default App component.
+    files = [
+      ...files.filter((f) => ![entries[0], entries[2], reactEntry].includes(f.path)),
+      { path: entries[0], content: reactPage },
+      { path: reactEntry, content: reactMain },
+    ];
+  } else if (files.some((f) => f.path.endsWith('.tsx'))) {
+    throw Error('当前任务使用原生模板。.tsx 文件需要 React + TypeScript 模板。');
+  }
   const contents = new Map(files.map((f) => [f.path, f.content]));
-  if (entries.some((p) => !contents.has(p))) throw Error('需要 ' + entries.join('、'));
+  const required = reactRuntime ? [reactComponent, entries[1]] : entries;
+  if (required.some((p) => !contents.has(p))) throw Error('需要 ' + required.join('、'));
   const result = await build({
-    entryPoints: ['src/main.ts', 'src/styles.css'],
+    entryPoints: [reactRuntime ? reactEntry : entries[2], entries[1]],
     bundle: true,
     write: false,
     outdir: 'build',
@@ -209,6 +246,7 @@ export async function compileProject(
     logLevel: 'silent',
     legalComments: 'none',
     charset: 'utf8',
+    jsx: reactRuntime ? 'automatic' : 'transform',
     plugins: [
       {
         name: 'project-files',
@@ -216,20 +254,30 @@ export async function compileProject(
           api.onResolve({ filter: /.*/ }, (args) => {
             const raw = args.path.endsWith('?raw'),
               path = raw ? args.path.slice(0, -4) : args.path;
+            if (reactRuntime && !raw && reactPackages.some((name) => name === path))
+              return { path, namespace: 'atoms-react' };
             if (args.kind !== 'entry-point' && !path.startsWith('./') && !path.startsWith('../'))
-              return { errors: [{ text: '只支持项目内的相对导入 ' + path }] };
+              return {
+                errors: [{ text: reactRuntime
+                  ? 'React 模板只支持项目内模块和预装的 React 包，无法导入 ' + path
+                  : '只支持项目内的相对导入 ' + path }],
+              };
             const resolved =
               args.kind === 'entry-point'
                 ? posix.normalize(path)
                 : posix.join(posix.dirname(args.importer), path);
             const candidate = [
               resolved,
-              ...['.ts', '.js', '.json', '/index.ts', '/index.js'].map((ext) => resolved + ext),
+              ...['.ts', '.tsx', '.js', '.json', '/index.ts', '/index.tsx', '/index.js'].map((ext) => resolved + ext),
             ].find((f) => contents.has(f));
             return candidate
               ? { path: candidate, namespace: raw ? 'project-raw' : 'project' }
               : { errors: [{ text: '找不到项目文件 ' + resolved }] };
           });
+          api.onLoad({ filter: /.*/, namespace: 'atoms-react' }, (a) => ({
+            contents: 'module.exports = globalThis.' + reactRuntimeGlobal + '[' + JSON.stringify(a.path) + '];',
+            loader: 'js',
+          }));
           api.onLoad({ filter: /.*/, namespace: 'project-raw' }, (a) => ({
             contents: contents.get(a.path),
             loader: 'text',
@@ -252,6 +300,6 @@ export async function compileProject(
       .map((f) => f.text)
       .join('\n'),
     js: result.outputFiles.find((f) => f.path.endsWith('.js'))!.text,
-    source: packSource(files, edits),
+    source: packSource(files, edits, false, reactRuntime),
   };
 }

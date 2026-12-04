@@ -13,6 +13,14 @@ Atoms Studio 可以直接回答问题、联网检索、解析附件，也可以�
 
 此示例是作品自选的交互验收场景。访客身份由浏览器的 HttpOnly Cookie 识别。使用同一浏览器配置文件即可回到自己的项目，清除 Cookie 会失去原工作区的访问凭证。
 
+## 生成 React + TypeScript 项目
+
+在聊天中发送「用 React + TypeScript 做一个个人书单，支持新增、状态筛选和保存」，也可以在现有项目里要求「把当前页面改成 React + TypeScript，保留功能和已有数据」。在预览里直接使用，在「源码」中查看 `src/App.tsx`、入口 `src/main.tsx` 和生成的组件。后续修改沿用当前版本的模板。
+
+React 预览使用服务端预装的 `react`、`react-dom`、`react-dom/client` 和 `react/jsx-runtime`，应用组件用相对路径导入。配置独立浏览器的部署会在保存前检查 React 是否挂载。每个版本记录运行库哈希，同一份运行库在数据库中只保存一次。业务数据继续通过 `window.atoms.state` 保存，版本追改沿用已有状态。
+
+React 项目的源码 ZIP 带有锁文件和 Vite 配置。解压后运行 `npm ci`、`npm run dev` 启动，运行 `npm run check` 做完整类型检查，运行 `npm run build` 构建。导出的应用在本地浏览器单独保存使用数据。
+
 ## 手机接续与版本验收
 
 在项目的「构建对话」旁点击「手机接续」生成二维码。手机扫码申请连接，桌面核对两端的六位数字，再选择「仅允许查看」或「允许续聊与验收」。配对码五分钟有效，获准设备可访问该项目八小时，桌面可随时撤销。一次配对限一部设备和一个项目。两端都可以在页头选择浅色、深色或跟随系统，偏好保存在各自浏览器。
@@ -68,6 +76,7 @@ npm start
 | `run_attempts` | 每次模型请求的预约金额、模型响应、用量及估算费用 |
 | `run_candidates` | 本次运行检查通过的完整候选及内容哈希，结束后清理 |
 | `versions` | 不可变源码、父版本、项目需求记录和生成时间 |
+| `preview_runtimes` | 按内容哈希保存的预装 React 运行库 |
 | `project_files`、`ui_audits` | 项目文件与版本级浏览器测量 |
 | `schedules`、`tool_receipts`、`isolated_runtimes` | 调度、工具重放回执及项目运行时映射 |
 | `marketplace_sources`、`visitor_skills` | 每位访客的市场来源、安装的技能内容及启用状态 |

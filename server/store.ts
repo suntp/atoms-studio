@@ -41,6 +41,7 @@ import type {
   ModelChoice,
   Project,
   ProjectDetail,
+  ProjectFramework,
   Run,
   SourceFile,
   StateSnapshot,
@@ -195,6 +196,11 @@ export class Store {
       this.transaction(() => {
         this.db.exec(readFileSync(new URL('./migrate-v10.sql', import.meta.url), 'utf8'));
         this.db.exec('PRAGMA user_version=10');
+      });
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version === 10)
+      this.transaction(() => {
+        this.db.exec(readFileSync(new URL('./migrate-v11.sql', import.meta.url), 'utf8'));
+        this.db.exec('PRAGMA user_version=11');
       });
   }
   close() {
@@ -379,6 +385,16 @@ export class Store {
       artifact: { ...a, source: source_json ? JSON.parse(source_json) : versionSource(a, projectKey) },
       state: { value: JSON.parse(state_json), rev },
     };
+  }
+  rememberPreviewRuntime(runtime: { id: string; script: string }) {
+    this.exec('INSERT OR IGNORE INTO preview_runtimes (id,script) VALUES(?,?)', runtime.id, runtime.script);
+  }
+  renderableArtifact(artifact: Artifact): Artifact {
+    const id = artifact.source?.reactRuntime;
+    if (!id) return artifact;
+    const runtime = this.one<{ script: string }>('SELECT script FROM preview_runtimes WHERE id=?', id);
+    if (!runtime) throw new PublicError(503, '找不到该版本的 React 预览运行库。');
+    return { ...artifact, js: runtime.script + '\n;\n' + artifact.js };
   }
   editPreview(owner: string, versionId: string, key: string, edits: unknown) {
     if (!validEdits(edits)) throw new PublicError(400, '无效的预览修改。');
@@ -744,6 +760,25 @@ export class Store {
   delivery(r: Work): Delivery | null {
     return r.deliveryJson ? (JSON.parse(r.deliveryJson) as Delivery) : null;
   }
+  framework(r: Work): ProjectFramework {
+    const selected = this.delivery(r)?.framework;
+    if (selected) return selected;
+    const base = this.one<{ runtime: string | null }>(
+      "SELECT json_extract(source_json,'$.reactRuntime') AS runtime FROM versions WHERE id=? AND project_id=?",
+      r.baseId,
+      r.projectId,
+    );
+    return base?.runtime ? 'react' : 'vanilla';
+  }
+  baseState(r: Work): Json {
+    return JSON.parse(this.baseStateJson(r));
+  }
+  private baseStateJson(r: Work): string {
+    return r.baseId
+      ? this.one<{ state_json: string }>('SELECT state_json FROM preview_state WHERE version_id=?', r.baseId)!
+          .state_json
+      : '{}';
+  }
   chooseDelivery(r: Work, delivery: Delivery) {
     this.guidance.requireCurrent(r.id);
     const changed = this.exec(
@@ -1008,13 +1043,12 @@ export class Store {
         at,
         JSON.stringify(versionSource(a, r.projectId)),
       );
-      const initial = r.baseId
-        ? this.one<{ state_json: string }>(
-            'SELECT state_json FROM preview_state WHERE version_id=?',
-            r.baseId,
-          )!.state_json
-        : '{}';
-      this.exec('INSERT INTO preview_state(version_id,state_json,updated_at) VALUES(?,?,?)', id, initial, at);
+      this.exec(
+        'INSERT INTO preview_state(version_id,state_json,updated_at) VALUES(?,?,?)',
+        id,
+        this.baseStateJson(r),
+        at,
+      );
       this.exec(
         'UPDATE projects SET current_version_id=?,title=?,updated_at=? WHERE id=?',
         id,

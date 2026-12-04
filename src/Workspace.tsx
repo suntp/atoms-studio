@@ -655,6 +655,7 @@ export function Workspace({ id, catalog, refreshList, onTitle, prefs }: Props) {
             </span>
             <small>
               v{version.version.number} · {isHistory ? '历史试用' : save || '当前版本'}
+              {version.artifact.source?.reactRuntime && ' · React + TypeScript'}
             </small>
             {isHistory && <button onClick={() => void chooseVersion(null)}>回到当前版</button>}
           </div>

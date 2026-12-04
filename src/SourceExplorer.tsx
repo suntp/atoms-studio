@@ -77,11 +77,13 @@ function Branch({
   );
 }
 export function SourceExplorer({ files, title }: { files: SourceFile[]; title: string }) {
-  const [path, setPath] = useState('src/main.ts'),
+  const [path, setPath] = useState(''),
     [query, setQuery] = useState(''),
     [closed, setClosed] = useState(new Set(['src/atoms/'])),
     [notice, setNotice] = useState('');
-  const file = files.find((f) => f.path === path) ?? files[0],
+  const file =
+    files.find((f) => f.path === path) ?? files.find((f) => f.path === 'src/App.tsx') ??
+    files.find((f) => f.path === 'src/main.ts') ?? files[0],
     node = useMemo(
       () => tree(files.filter((f) => f.path.toLowerCase().includes(query.trim().toLowerCase()))),
       [files, query],

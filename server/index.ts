@@ -310,7 +310,10 @@ app.put('/api/versions/:id/inspection', (req, res) => {
     throw new PublicError(409, '请启用 UI 渲染检查。');
   res.json(db.workspace.audit(req.params.id, req.body));
 });
-app.get('/api/versions/:id', (req, res) => res.json(db.version(visitor(req, res), req.params.id)));
+app.get('/api/versions/:id', (req, res) => {
+  const version = db.version(visitor(req, res), req.params.id);
+  res.json({ ...version, artifact: db.renderableArtifact(version.artifact) });
+});
 app.post('/api/versions/:id/edits', (req, res) => {
   const id = db.editPreview(
     visitor(req, res),

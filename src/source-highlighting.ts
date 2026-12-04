@@ -1,5 +1,7 @@
 import Prism from 'prismjs';
 import 'prismjs/components/prism-typescript.js';
+import 'prismjs/components/prism-jsx.js';
+import 'prismjs/components/prism-tsx.js';
 import 'prismjs/components/prism-json.js';
 
 Prism.manual = true;
@@ -7,6 +9,7 @@ type Piece = { text: string; type: string };
 const grammars: Record<string, string> = {
   js: 'javascript',
   ts: 'typescript',
+  tsx: 'tsx',
   html: 'markup',
   json: 'json',
   css: 'css',

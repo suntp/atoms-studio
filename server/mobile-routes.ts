@@ -74,7 +74,10 @@ export function registerMobile(
     const v = db.version(grant.owner, grant.versionId);
     res.json({
       ...v,
-      artifact: { ...v.artifact, source: { files: [], edits: v.artifact.source?.edits ?? [] } },
+      artifact: {
+        ...db.renderableArtifact(v.artifact),
+        source: { files: [], edits: v.artifact.source?.edits ?? [] },
+      },
     });
   });
   app.post('/api/mobile/:id/messages', (req, res) => {

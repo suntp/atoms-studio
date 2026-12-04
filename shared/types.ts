@@ -7,7 +7,8 @@ export type VisualEdit = {
   styles?: Record<string, string>;
   texts?: Record<string, string>;
 };
-export type ProjectSource = { files: SourceFile[]; edits: VisualEdit[] };
+export type ProjectFramework = 'vanilla' | 'react';
+export type ProjectSource = { files: SourceFile[]; edits: VisualEdit[]; reactRuntime?: string };
 export type Artifact = {
   title: string;
   summary: string;

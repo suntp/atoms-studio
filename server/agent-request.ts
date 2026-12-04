@@ -7,6 +7,8 @@ import { guidePrevious } from './report-editions.ts';
 import { reportReferences } from './reports.ts';
 import { type Store, type Work } from './store.ts';
 import { measureModelInput, payloadTokens } from './tokens.ts';
+import type { ProjectFramework } from '../shared/types.ts';
+import { reactComponent } from './react-template.ts';
 
 type Tool = { type: string; name?: string };
 type Option =
@@ -42,6 +44,7 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
     instruction = '';
   let limit = Math.min(config.maxOutput, Math.max(2048, Math.floor(profile.context / 4)));
   const data: Record<string, unknown> = {};
+  let framework: ProjectFramework = 'vanilla';
   let sourceLimit = 24;
   const force = (name: string) => {
     tools = functions.filter((t) => t.name === name);
@@ -91,12 +94,13 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
           ' Compare current findings with previousEdition by meaning, even if titles or ordering changed. Pair every current topic to at most one previous ID; use 0 for a genuinely new topic. Mark evidence and judgment independently; rephrasing alone is unchanged. Explain the overall conclusion change or continuity in the user language. Older claims and links are historical comparison data, not evidence for this period.';
     }
   } else if (kind === 'page') {
+    framework = db.framework(r);
     const draft = db.sourceDraft(r.id);
     const cutoffs = db.buildCutoffs(r.id);
     if (cutoffs >= 2) throw new PublicError(422, '源码输出连续两次达到上限');
     const canStage = functions.some((t) => t.name === 'writeAppFiles');
     purpose = 'build';
-    label = '构建可预览网页';
+    label = framework === 'react' ? '构建 React + TypeScript 网页' : '构建可预览网页';
     if (db.hasCandidate(r.id)) {
       force('commitApp');
       label = '保存已校验的网页';
@@ -118,8 +122,9 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
       );
       choice = 'required';
       label = '分批生成页面源码';
-      data.next =
-        'Start with a small batch containing src/page.html and src/styles.css. Write compact functional UI; keep the whole first batch under about 1600 tokens. Do not repeat a plan. Leave src/main.ts and behavior for the next call.';
+      data.next = framework === 'react'
+        ? `Start with a compact ${reactComponent} that implements the core UI and behavior. Prefer a small complete first batch, splitting a substantial app into local components as needed. Save styles separately. Do not repeat a plan.`
+        : 'Start with a small batch containing src/page.html and src/styles.css. Write compact functional UI; keep the whole first batch under about 1600 tokens. Do not repeat a plan. Leave src/main.ts and behavior for the next call.';
     } else {
       tools = standard.filter(
         (t) => !['commitApp', 'clarify', 'reportProgress', 'readVersion'].includes(t.name ?? ''),
@@ -163,7 +168,7 @@ export function prepareRequest(db: Store, r: Work, original: Record<string, unkn
     max_output_tokens: limit,
   };
   if (kind === 'page' || !delivery)
-    instruction = [instruction, buildInstructions].filter(Boolean).join('\n\n');
+    instruction = [instruction, buildInstructions(framework)].filter(Boolean).join('\n\n');
   if (instruction) body.instructions = [original.instructions, instruction].filter(Boolean).join('\n\n');
   if (Object.keys(data).length)
     body.input = [

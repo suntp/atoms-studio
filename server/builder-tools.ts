@@ -7,6 +7,8 @@ import { decide, routingTool } from './delivery.ts';
 import type { AgentScope, Store } from './store.ts';
 import { compileProject, applicationFiles, mergeSourceFiles } from './source-project.ts';
 import { diagnose } from './validation.ts';
+import { reactPreviewRuntime } from './react-template.ts';
+import { checkReactMount } from './verification.ts';
 function toolText(data: unknown) {
   return [{ type: 'text', text: JSON.stringify(data) }] as TextContent[];
 }
@@ -14,7 +16,7 @@ export function builderTools(db: Store, scope?: AgentScope) {
   const chooseDeliverable = defineTool({
     ...routingTool,
     replay: 'safe',
-    execute: async ({ intent, format, questions }, api) => {
+    execute: async ({ intent, format, questions, framework }, api) => {
       const r = db.bound(api.conversationId, scope);
       const current = db.delivery(r);
       if (!current) throw new Error('Legacy run does not need routing.');
@@ -25,6 +27,7 @@ export function builderTools(db: Store, scope?: AgentScope) {
         format,
         questions,
         db.policy(r).installed.includes('deepReports'),
+        framework,
       );
       db.chooseDelivery(r, result);
       return { output: toolText(result) };
@@ -73,7 +76,14 @@ export function builderTools(db: Store, scope?: AgentScope) {
       if (base.source) {
         const files = applicationFiles(base.source);
         if (part === 'all')
-          return { output: toolText({ title: base.title, files, visualEdits: base.source.edits }) };
+          return {
+            output: toolText({
+              title: base.title,
+              framework: base.source.reactRuntime ? 'react' : 'vanilla',
+              files,
+              visualEdits: base.source.edits,
+            }),
+          };
         const file = files.find((f) => f.path === part);
         if (file) return { output: toolText(file) };
       }
@@ -92,7 +102,7 @@ export function builderTools(db: Store, scope?: AgentScope) {
   const writeAppFiles = defineTool({
     name: 'writeAppFiles',
     description:
-      'Save a small batch of complete application source files to this run. Use src/page.html (fragment), src/styles.css, src/main.ts or relative modules under src/. Send only new or changed files. The result lists durable draft paths; checkApp compiles them.',
+      'Save a small batch of complete source files under src/ using the active template. Send only new or changed files. The result lists durable draft paths; checkApp compiles them.',
     parameters: obj({ files: fileList }),
     replay: 'safe',
     execute: async ({ files }, api) => {
@@ -121,10 +131,10 @@ export function builderTools(db: Store, scope?: AgentScope) {
   const checkApp = defineTool({
     name: 'checkApp',
     description:
-      'Compile and validate the app. With a saved draft, files contains only remaining or corrected files (or []). Without a draft supply the complete source under src/. Returns candidateId or diagnostics.',
+      'Compile and validate the app. For React revisions or when a draft exists, send only remaining or corrected files (or []). For other builds without drafts, supply the complete source under src/. Returns candidateId or diagnostics.',
     parameters: obj({ title: str(), summary: str(), files: fileList }),
     replay: 'safe',
-    execute: async (a, api) => {
+    execute: async (a, api, ctx) => {
       const r = pageWork(api.conversationId);
       db.revisions.tool(r.id, api.callId, 'checkApp');
       if (r.status === 'failed' || r.status === 'succeeded')
@@ -136,13 +146,21 @@ export function builderTools(db: Store, scope?: AgentScope) {
       let artifact;
       let issues: string[];
       try {
-        const base = db.base(r)?.source,
+        const react = db.framework(r) === 'react',
+          base = db.base(r)?.source,
           draft = db.sourceDraft(r.id);
-        const files = draft.length
-          ? mergeSourceFiles(mergeSourceFiles(base ? applicationFiles(base) : [], draft), a.files)
+        const baseline = base && (react || !base.reactRuntime) ? applicationFiles(base) : [];
+        const files = react || draft.length
+          ? mergeSourceFiles(mergeSourceFiles(baseline, draft), a.files)
           : a.files;
-        artifact = await compileProject(a.title, a.summary, files, base?.edits ?? []);
+        const runtime = react ? await reactPreviewRuntime() : null;
+        artifact = await compileProject(a.title, a.summary, files, base?.edits ?? [], runtime?.id);
         issues = diagnose(artifact);
+        if (runtime && !issues.length) {
+          db.rememberPreviewRuntime(runtime);
+          if (await checkReactMount(db, r, artifact, ctx.abortSignal))
+            db.trace(r.id, 'react-mounted-' + api.callId, 'React 组件已在隔离浏览器挂载');
+        }
       } catch (e) {
         issues = [String(e instanceof Error ? e.message : e).slice(0, 450)];
       }
